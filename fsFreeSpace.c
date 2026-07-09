@@ -56,6 +56,15 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 	}
 
 	/*
+      	* The design bounds volumes by what a uint32_t entry can name;
+      	* a bigger volume would silently truncate block numbers into
+      	* the table, so the documented limit is enforced, not assumed.
+      	*/
+      	if (totalBlocks >= FAT_INVALID) {
+		return -1;
+      	}
+
+	/*
 	* Size the table: one uint32_t per block, rounded UP to whole
 	* blocks, because LBAwrite moves whole blocks - a buffer cut at
 	* the exact byte count would let the last write run past the
@@ -101,7 +110,7 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 	* searching ever.
 	*/
 	for (uint64_t i = fatBlocks + 1; i < totalBlocks - 1; i++) {
-		fat[i] = i + 1;
+		fat[i] = (uint32_t)(i + 1);
 	}
 	fat[totalBlocks - 1] = FAT_EOC;
 
@@ -109,7 +118,7 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 	fatBlockCount = fatBlocks;
 	totalBlockCount = totalBlocks;
 	volumeBlockSize = blockSize;
-	freeChainHead = fatBlocks + 1; 	//first block past the metadat 
+	freeChainHead = (uint32_t)(fatBlocks + 1); 	//first block past the metadat
 	freeBlockCount = totalBlocks - (fatBlocks + 1);
 
 	/*
@@ -166,6 +175,15 @@ uint32_t allocateBlocks(uint64_t count) {
 	}
 
 	/*
+      	* The head is seeded from the VCB at mount, so a corrupt volume
+      	* could hand this module a head outside the table. Refusing here
+      	* keeps a bad VCB from turning into an out-of-bounds table read.
+      	*/
+      	if (freeChainHead >= totalBlockCount) {
+        	return FAT_INVALID;
+	}
+
+	/*
 	* Walk to the count-th free block. The blocks BETWEEN head and
 	* there keep their existing links, which is the FAT elegance:
 	* the slice is already internally chained, nothing to build.
@@ -174,13 +192,15 @@ uint32_t allocateBlocks(uint64_t count) {
 	uint32_t current = freeChainHead;
 	for (uint64_t i = 1; i < count; i++) {
 		/*
-		* Running out mid-walk means the counter and the chain
-		* disagree - the table is corrupt. Nothing has been
-		* modified yet, so refusing here leaves the volume safe.
-		*/
-		if (fat[current] == FAT_EOC) {
+		* A link that leaves the table (EOC too early, or a garbage
+              	* value from a corrupt table) means the counter and the
+              	* chain disagree. Nothing has been modified yet, so
+              	* refusing here leaves the volume safe.
+              	*/
+		if (fat[current] >= totalBlockCount) {
 			return FAT_INVALID;
-		}
+              	}
+
 		current = fat[current];
 	}
 
