@@ -25,8 +25,14 @@
 
 #define BLOCK_SIZE 512
 
+//save start block after directory so getRootDirStart()
+//hands it back later. Starts at 0 until we set it
 static uint64_t rootDirStartBlock = 0;
 
+// Fills in a "." or ".." directory entry. Shared by both since they only
+// differ by name; avoids duplicating the same field assignments twice.
+// entry = the slot to fill, name = "." or "..", blk = start block,
+// bytes = directory data size, t = timestamp used for all three time fields
 static void setupDotEntry(dirEntry_t * entry, const char *name, uint32_t blk, uint64_t bytes, int64_t t) {
     strncpy (entry -> name, name, FS_MAX_NAME_LEN);
     entry -> name [FS_MAX_NAME_LEN] = '\0';
@@ -38,6 +44,9 @@ static void setupDotEntry(dirEntry_t * entry, const char *name, uint32_t blk, ui
     entry -> flags = DE_IN_USE | DE_DIRECTORY;
 }
 
+//Grabs ROOT_DIR_BLOCKS worth of space, zeroes everything out,
+//sets slot 0 to "." and slot 1 to "..", and writes it to disk.
+//Returns 0 if it worked, -1 if not.
 int initRootDirectory (void) {
     uint64_t totalBytes = ROOT_DIR_BLOCKS * BLOCK_SIZE;
     uint64_t dirDataSize = ROOT_DIR_ENTRIES * sizeof(dirEntry_t);
@@ -46,7 +55,7 @@ int initRootDirectory (void) {
         if (rootDir == NULL) {
             return -1;
         }
-
+        
     memset (rootDir, 0, totalBytes);
 
     uint32_t startBlock = allocateBlocks(ROOT_DIR_BLOCKS);
