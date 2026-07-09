@@ -43,17 +43,6 @@
 #define TEMP_FAT_START_BLOCK 1
 #define TEMP_FAT_BLOCK_COUNT 153
 
-// Temporary Function Prototypes
-//int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize);
-//int writeVCB(void);
-
-int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize);
-int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks);
-int writeFreeSpace(void);
-void closeFreeSpace(void);
-
-int initRootDirectory(void);
-
 #if FSINIT_USING_STUBCODE
 
 /*int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize){
@@ -68,14 +57,6 @@ int writeVCB(void){
 	printf("via stubcode: writeVCB has been called\n");
 	return 0;
 }*/
-
-int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize){
-	(void) totalBlocks;
-	(void) blockSize;
-
-	printf("via stubcode: initFreeSpace has been called\n");
-	return 0;
-}
 
 int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks){
 	(void) fatStart;
@@ -92,11 +73,6 @@ int writeFreeSpace(void){
 
 void closeFreeSpace(void){
 	printf("via stubcode: closeFreeSpace has been called\n");
-}
-
-int initRootDirectory(void){
-	printf("via stubcode: initRootDirectory has been called\n");
-	return 0;
 }
 
 #endif
