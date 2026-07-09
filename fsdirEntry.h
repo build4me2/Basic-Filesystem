@@ -33,8 +33,10 @@ typedef struct fsdirEntry {
     uint64_t startBlock;
     int64_t timeCreated;
     int64_t timeModified;
-    int64_t timeAccesed;
+    int64_t timeAccessed;
     uint8_t flags;
 } dirEntry_t;
+
+_Static_assert(sizeof(dirEntry_t) == 112, "dirEntry_t must be 112 bytes");
 
 #endif

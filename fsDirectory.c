@@ -29,17 +29,19 @@
 static uint64_t rootDirStartBlock = 0;
 
 static void setupDotEntry(dirEntry_t * entry, const char *name, uint32_t blk, uint64_t bytes, int64_t t) {
-    strcpy (entry -> name, name);
+    strncpy (entry -> name, name, FS_MAX_NAME_LEN);
+    entry -> name [FS_MAX_NAME_LEN] = '\0';
     entry -> size = bytes;
     entry -> startBlock = blk;
     entry -> timeCreated = t;
     entry -> timeModified = t;
-    entry -> timeAccesed = t;
+    entry -> timeAccessed = t;
     entry -> flags = DE_IN_USE | DE_DIRECTORY;
 }
 
 int initRootDirectory (void) {
     uint64_t totalBytes = ROOT_DIR_BLOCKS * BLOCK_SIZE;
+    uint64_t dirDataSize = ROOT_DIR_ENTRIES * sizeof(dirEntry_t);
 
     dirEntry_t *rootDir = malloc (totalBytes);
         if (rootDir == NULL) {
@@ -56,8 +58,8 @@ int initRootDirectory (void) {
     
     int64_t now = (int64_t)time(NULL);
 
-    setupDotEntry (&rootDir[0], ".", startBlock, totalBytes, now);
-    setupDotEntry (&rootDir[1], "..", startBlock, totalBytes, now);
+    setupDotEntry (&rootDir[0], ".", startBlock, dirDataSize, now);
+    setupDotEntry (&rootDir[1], "..", startBlock, dirDataSize, now);
 
     uint64_t blocksWritten = LBAwrite(rootDir, ROOT_DIR_BLOCKS, startBlock);
 
