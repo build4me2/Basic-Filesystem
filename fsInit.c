@@ -21,6 +21,8 @@
 #include "fsLow.h"
 #include "mfs.h"
 #include "fsVCB.h"
+#include "fsFreeSpace.h"
+#include "fsDirectory.h"
 
 /*			Start - STUB CODE FOR 'fsInit.c' TESTING
 * 
