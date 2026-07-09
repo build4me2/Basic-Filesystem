@@ -2,8 +2,8 @@
 * Class::  CSC-415-01 Summer 2026
 * Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin 
 * 	       Pailano, Nikita Shanker
-* Student IDs::  924844476,DIANE, 925064579, JUSTIN, NIKITA
-* GitHub-Name::  build4me2
+* Student IDs::  924844476,DIANE, 925064579, JUSTIN, 922562612
+* GitHub-Name::  
 * Group-Name::  Meow Meow
 * Project:: Basic File System
 *
@@ -20,6 +20,7 @@
 
 #include "fsLow.h"
 #include "mfs.h"
+#include "fsVCB.h"
 
 /*			Start - STUB CODE FOR 'fsInit.c' TESTING
 * 
@@ -43,8 +44,8 @@
 #define TEMP_FAT_BLOCK_COUNT 153
 
 // Temporary Function Prototypes
-int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize);
-int writeVCB(void);
+//int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize);
+//int writeVCB(void);
 
 int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize);
 int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks);
@@ -55,7 +56,7 @@ int initRootDirectory(void);
 
 #if FSINIT_USING_STUBCODE
 
-int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize){
+/*int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize){
 	(void) numberOfBlocks;
 	(void) blockSize;
 
@@ -66,7 +67,7 @@ int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize){
 int writeVCB(void){
 	printf("via stubcode: writeVCB has been called\n");
 	return 0;
-}
+}*/
 
 int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize){
 	(void) totalBlocks;
