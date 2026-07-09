@@ -1,6 +1,7 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
-* Name:: Manisha Chand, Diane Blise, Raul Trujillo, Justin Pailano, Nikita Shanker
+* Name::  Manisha Chand, Diane Blise, Raul Trujillo, Justin
+		Pailano, Nikita Shanker
 * Student IDs:: 924844476, 920900965, 925064579, JUSTIN, 922562612
 * GitHub-Name:: build4me2
 * Group-Name:: Meow Meow
@@ -16,7 +17,10 @@
 * A cold started program knows only read block 0; all other fields need to be 
 * stored to locate every other structure on the volume.
 */
-#include<stdint.h>
+#ifndef FSVCB_H
+#define FSVCB_H
+
+#include <stdint.h>
 
 /* 
 * A constant 64-bit signature is the entire format vs mount decision in the 
@@ -57,8 +61,10 @@ _Static_assert(sizeof(vcb_t) <= 512, "VCB must fit in one block");
 
 extern vcb_t vcb;
 
-//initializes VCB structure and writes it to block 0
+//writes VCB to logical block 0
 int writeVCB(void); 
 
-//checks for a valid VCB 
+//reads and checks for a valid VCB 
 int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize); 
+
+#endif

@@ -1,6 +1,7 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
-* Name::  Manisha Chand, Diane Blise, Raul Trujillo, Justin Pailano, Nikita Shanker
+* Name::  Manisha Chand, Diane Blise, Raul Trujillo, Justin
+        Pailano, Nikita Shanker
 * Student IDs:: 924844476, 920900965, 925064579, JUSTIN, 922562612
 * GitHub-Name:: build4me2
 * Group-Name:: Meow Meow
@@ -26,9 +27,15 @@ vcb_t vcb;
 
 /*
  * Writes the VCB to logical block 0. 
- * Returns -1 if write fails and 0 if success
+ * Returns -1 if write fails and 0 if success.
  */
 int writeVCB(void) {
+
+    //make sure VCB fits in one block 
+    if (sizeof(vcb_t) > vcb.blockSize) {
+        return -1;
+    }
+
     //LBAwrite writes a full block so the VCB is placed into a block sized
     //buffer and the buffer is written insead of writing directly from vcb_t
     uint8_t buffer[vcb.blockSize];
@@ -36,10 +43,6 @@ int writeVCB(void) {
     //remaining bytes are cleared so old data is not left behind
     memset(buffer, 0, vcb.blockSize); 
 
-    //make sure VCB fits in one block 
-    if (sizeof(vcb_t) > vcb.blockSize) {
-        return -1;
-    }
 
     memcpy(buffer, &vcb, sizeof(vcb));
 
@@ -51,9 +54,12 @@ int writeVCB(void) {
 }
 
 /*
- * reads the VCB at mount time and validates that it belongs to the current
+ * Reads the VCB at mount time and validates that it belongs to the current
  * filesystem by checking magic number, block size, and total blocks. 
- * if there is no valid VCB, it is initialized and written.
+ * If there is no valid VCB, it is initialized.
+ * Returns 1 if existing file system is found, 0 if no VCB is found;
+ * VCB is initialized in memory, and -1 if read fails or there is an 
+ * incompatible filesystem.
  */
 int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize) {
 
@@ -102,9 +108,6 @@ int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize) {
         //remaining blocks are initially free
         vcb.freeBlockCount = numberOfBlocks - vcb.freeChainHead;
 
-        if (writeVCB() != 0) {
-            return -1;
-        }
 
         return 0;
     }
