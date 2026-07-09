@@ -1,0 +1,243 @@
+/**************************************************************
+* Class::  CSC-415-01 Summer 2026
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
+* 		Pailano, Nikita Shanker
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922561612
+* GitHub-Name::  build4me2
+* Group-Name::  Meow Meow
+* Project:: Basic File System
+*
+* File:: fsFreeSpace.c
+*
+* Description:: FAT based free space management, one uint32_t per
+*		block; FAT[i] names the block that follows i in its chain,
+*		and the free blocks form one more chain. The table is
+*		cached in RAM and flushed together with the VCB.
+*
+**************************************************************/
+#include <stdlib.h>
+#include <string.h>
+
+#include "fsLow.h"
+#include "fsFreeSpace.h"
+
+/*
+* The module's single source of truth. Static so no other file can
+* touch a FAT entry directly - the invariant "every block is in
+* exactly one chain" is only enforceable if all mutation happens
+* behind this file's functions.
+*/
+static uint32_t *fat = NULL;		// RAM cache of the whole table
+static uint64_t fatStartBlock;		//first LBA block the table occupies
+static uint64_t fatBlockCount;		// how many blocks the table occupies
+static uint64_t totalBlockCount;	// blocks in the volum
+static uint32_t freeChainHead;		//first block of the free chain
+static uint64_t freeBlockCount;		//tracked so queries stay O(1)
+
+/*
+* The design fixes the volume at 512-byte blocks. fsLow offers no
+* way to ask the partition for its block size, so the mount path
+* has to size its buffer from this constant; the format path
+* overwrites it with the real parameter it receives.
+*/
+#define FS_DEFAULT_BLOCK_SIZE 512u
+static uint64_t volumeBlockSize = FS_DEFAULT_BLOCK_SIZE;
+
+/*
+* Format path: manufactures the initial table for a brand new
+* volume and writes it to disk in one call.
+* Returns 0 on success, -1 on bad parameters, failed allocation,
+* or failed disk write. Assumes the volume is NOT yet formatted -
+* calling this on a live volume erases every chain on it.
+*/
+int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
+	if (totalBlocks == 0 || blockSize == 0) {
+		return -1;
+	}
+
+	/*
+	* Size the table: one uint32_t per block, rounded UP to whole
+	* blocks, because LBAwrite moves whole blocks - a buffer cut at
+	* the exact byte count would let the last write run past the
+	* end of the allocation.
+	*/
+	uint64_t fatBytes = totalBlocks * sizeof(uint32_t);
+	uint64_t fatBlocks = (fatBytes + blockSize - 1) / blockSize;
+
+	/*
+	* A volume too small to hold VCB + FAT + at least one free
+	* block can never work; refuse it before touching anything.
+	*/
+	if (totalBlocks <= fatBlocks + 1) {
+		return -1;
+	}
+
+	fat = malloc(fatBlocks * blockSize);
+	if (fat == NULL) {
+		return -1;
+	}
+
+	/*
+	* Zero the padding after the last real entry so the bytes that
+	* reach the disk are deterministic and every hex dump of the
+	* table is explainable.
+	*/
+	memset(fat, 0, fatBlocks * blockSize);
+
+	/*
+	* Reserve block 0 (VCB) and the FAT's own blocks by making each
+	* a one-block chain nothing links to. The allocator only hands
+	* out blocks reachable from the free chain, so these can never
+	* be given away.
+	*/
+	for (uint64_t i = 0; i <= fatBlocks; i++) {
+		fat[i] = FAT_EOC;
+	}
+
+	/*
+	* Thread every remaining block into ONE free chain: each block
+	* names its neighbor and the last block in the volume ends the
+	* chain. Allocation later is pointer surgery on this chain, no
+	* searching ever.
+	*/
+	for (uint64_t i = fatBlocks + 1; i < totalBlocks - 1; i++) {
+		fat[i] = i + 1;
+	}
+	fat[totalBlocks - 1] = FAT_EOC;
+
+	fatStartBlock = 1;		//by design: FAT begins right after the VCB
+	fatBlockCount = fatBlocks;
+	totalBlockCount = totalBlocks;
+	volumeBlockSize = blockSize;
+	freeChainHead = fatBlocks + 1; 	//first block past the metadat 
+	freeBlockCount = totalBlocks - (fatBlocks + 1);
+
+	/*
+	* One write for the whole table: LBA I/O is the expensive
+	* operation here, so it is paid once, not once per block.
+	*/
+	if (LBAwrite(fat, fatBlockCount, fatStartBlock) != fatBlockCount) {
+		/*
+		* If the table never reached the disk the format did not
+		* happen; keeping the RAM copy would let the program run on
+		* a volume that will not exist after a restart. Fail closed.
+		*/
+		free(fat);
+		fat = NULL;
+		return -1;
+	}
+
+	return 0;
+}
+
+
+// int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks)
+
+/*
+* Mount-path seed: hands the module the free chain head and count
+* that the caller read out of the VCB. Split from loadFreeSpace so
+* this module never parses the VCB itself - the caller already has
+* those two values and simply passes them through.
+*/
+void setFreeSpaceState(uint32_t chainHead, uint64_t freeCount) {
+	freeChainHead = chainHead;
+	freeBlockCount = freeCount;
+}
+
+/*
+* Mirror-out for the VCB module: writeVCB() copies this head (and
+* getFreeBlockCount()) into the VCB structure before writing block
+* 0, so the two disk structures always describe the same state.
+*/
+uint32_t getFreeChainHead(void) {
+	return freeChainHead;
+}
+
+/*
+* Hands out count blocks as a new EOC-terminated chain and returns
+* its head, or FAT_INVALID on any failure. All-or-nothing: the
+* request is checked against the free count BEFORE any link is
+* touched, so a failed request can never leave a half-detached
+* chain that no one owns.
+*/
+uint32_t allocateBlocks(uint64_t count) {
+	if (fat == NULL || count == 0 || count > freeBlockCount) {
+		return FAT_INVALID;
+	}
+
+	/*
+	* Walk to the count-th free block. The blocks BETWEEN head and
+	* there keep their existing links, which is the FAT elegance:
+	* the slice is already internally chained, nothing to build.
+	*/
+	uint32_t chainHead = freeChainHead;
+	uint32_t current = freeChainHead;
+	for (uint64_t i = 1; i < count; i++) {
+		/*
+		* Running out mid-walk means the counter and the chain
+		* disagree - the table is corrupt. Nothing has been
+		* modified yet, so refusing here leaves the volume safe.
+		*/
+		if (fat[current] == FAT_EOC) {
+			return FAT_INVALID;
+		}
+		current = fat[current];
+	}
+
+	/*
+	* Two-step: the free chain resumes after the slice, and the
+	* slice is terminated. When the volume runs dry the head simply
+	* becomes EOC, which the count check above already rejects.
+	*/
+	freeChainHead = fat[current];
+	fat[current] = FAT_EOC;
+	freeBlockCount -= count;
+
+	return chainHead;
+}
+
+/*
+* Stub for this milestone. Growing an existing chain is not needed
+* yet (only format-time allocation is), but the prototype is part
+* of the published contract, so it exists and fails loudly instead
+* of pretending to work.
+*/
+uint32_t extendChain(uint32_t chainStart, uint64_t count) {
+	(void)chainStart;
+	(void)count;
+	return FAT_INVALID;
+}
+
+/*
+* Stub for this milestone. Releasing chains is explicitly not
+* required; returning -1 keeps any accidental caller from
+* believing blocks were freed when nothing happened.
+*/
+int releaseBlocks(uint32_t chainStart) {
+	(void)chainStart;
+	return -1;
+}
+
+/*
+* One chain hop from the RAM cache. Every file read and seek is
+* built on repeated calls of this, which is exactly why the table
+* is cached: the hop must be a memory read, never disk I/O.
+* Returns FAT_INVALID for wild indexes so a corrupted caller walks
+* into a sentinel instead of into someone else's chain.
+*/
+uint32_t getNextBlock(uint32_t block) {
+	if (fat == NULL || block >= totalBlockCount) {
+		return FAT_INVALID;
+	}
+	return fat[block];
+}
+
+/*
+* O(1) free-space query from the tracked counter. Kept instead of
+* recomputed because walking the free chain is O(n) and callers ask often.
+*/
+uint64_t getFreeBlockCount(void) {
+	return freeBlockCount;
+}
+
+// write and close

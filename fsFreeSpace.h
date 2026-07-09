@@ -1,15 +1,15 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
-* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin 
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
 * 	       Pailano, Nikita Shanker
-* Student IDs::  924844476,DIANE, 925064579, JUSTIN, NIKITA (put in the same order as names)
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922561612
 * GitHub-Name::  build4me2
 * Group-Name::  Meow Meow
 * Project:: Basic File System
 *
-* File:: <name of this file>
+* File:: fsFreeSpace.h
 *
-* Description::  
+* Description::  Interface for FAT based free space management 
 *
 **************************************************************/
 
@@ -77,6 +77,22 @@ uint32_t getNextBlock(uint32_t block);
 * The tracked counter so shell can call it freely.
 */
 uint64_t getFreeBlockCount(void);
+
+/*
+* Mount-path seed: after loadFreeSpace rebuilds the table, the chain head and
+* free count still have to come from the VCB, they are not derivable from the
+* table because free links and file links look identical. The caller read the
+* VCB, so the caller passes the two values through; the module still never
+* touches VCB internals.
+*/
+void setFreeSpaceState(uint32_t chainHead, uint64_t freeCount);
+
+/*
+* Mirror-out for writeVCB: the current chain head lives in this module and
+* moves on every allocation, so the VCB writer must ask for it right before
+* writing block 0 or it would persist a stale head.
+*/
+uint32_t getFreeChainHead(void);
 
 /*
 * Persists FAT and the VCB that mirrors it in one call, as they are in one state,
