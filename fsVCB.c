@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "fsVCB.h"
+#include "fsFreeSpace.h"
 #include "fsLow.h"
 
 vcb_t vcb;
@@ -30,6 +31,15 @@ vcb_t vcb;
  * Returns -1 if write fails and 0 if success.
  */
 int writeVCB(void) {
+
+    /*
+    * The chain head and free count move on every allocation, and
+    * their live values are owned by the free space module. Pulling
+    * them here, at the moment of the write, means block 0 always
+    * records the truth instead of whatever was guessed earlier.
+    */
+    vcb.freeChainHead = getFreeChainHead();
+    vcb.freeBlockCount = getFreeBlockCount();
 
     //make sure VCB fits in one block 
     if (sizeof(vcb_t) > vcb.blockSize) {
