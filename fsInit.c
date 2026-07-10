@@ -24,65 +24,14 @@
 #include "fsFreeSpace.h"
 #include "fsDirectory.h"
 
-/*			Start - STUB CODE FOR 'fsInit.c' TESTING
-* 
-* Not real implementations of VCB, freespace, or directory.
-* Allows 'fsInit.c' to run tests before receiving:
-* 		'fsVCB.c', 'fsFreespace.c', 'fsDirectory.c'
-* 
-* When fully integrated, remove via the following:
-* 1. Delete Stubcode Functions below
-* 2. include missing headers: 'fsVCB.h', 'fsFreespace.h', 'fsDirectory.h'
-*/
-
-// TEMPORARY STUB FUNCTIONS - REMOVE AFTER MERGING PENDING FILES
-#define FSINIT_USING_STUBCODE 1
-
 #define FSINIT_VCB_VALID 1
 #define FSINIT_VCB_INVALID 0
 #define FSINIT_VCB_ERROR -1
 
-#define TEMP_FAT_START_BLOCK 1
-#define TEMP_FAT_BLOCK_COUNT 153
-
-#if FSINIT_USING_STUBCODE
-
-/*int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize){
-	(void) numberOfBlocks;
-	(void) blockSize;
-
-	printf("via stubcode: checkVCB has been called\n");
-	return FSINIT_VCB_INVALID;
-}
-
-int writeVCB(void){
-	printf("via stubcode: writeVCB has been called\n");
-	return 0;
-}*/
-
-/*int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks){
-	(void) fatStart;
-	(void) fatBlocks;
-
-	printf("via stubcode: loadFreeSpace has been called\n");
-	return 0;
-}
-
-int writeFreeSpace(void){
-	printf("via stubcode: writeFreeSpace has been called\n");
-	return 0;
-}
-
-void closeFreeSpace(void){
-	printf("via stubcode: closeFreeSpace has been called\n");
-}*/
-
-#endif
-// End - STUB CODE FOR 'fsInit.c' TESTING
-
 /* initFileSystem: 
 *	vcbStatus determines if mounting to existing 
 *	volume or else builds a new Milestone1 volume
+*	While formatting, data is recorded in the VCB via fsInit
 */
 int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 	printf ("Initializing File System with %ld blocks with a block size of %ld\n", 
@@ -92,7 +41,7 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 
 	if (vcbStatus == FSINIT_VCB_VALID){
 		//	(swap args after teammates fatStart, fatBlocks 'pending names')
-		if (loadFreeSpace(TEMP_FAT_START_BLOCK, TEMP_FAT_BLOCK_COUNT) != 0){
+		if (loadFreeSpace(vcb.fatStart, vcb.fatBlocks) != 0){
 			return -1;
 		}
 
@@ -107,6 +56,9 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 		if (initRootDirectory() != 0){
 			return -1;
 		}
+
+		vcb.rootDirStart = getRootDirStart();
+		vcb.rootDirBlocks = ROOT_DIR_BLOCKS;
 
 		if (writeFreeSpace() != 0){
 			return -1;
