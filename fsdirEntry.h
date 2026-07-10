@@ -1,8 +1,8 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
-* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin 
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
 * 	       Pailano, Nikita Shanker
-* Student IDs::  924844476, 920900965, 925064579, 922226783, 922561612
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
 * GitHub-Name::  build4me2
 * Group-Name::  Meow Meow
 * Project:: Basic File System
@@ -14,7 +14,6 @@
 *   and read directories.
 *
 **************************************************************/
-
 #ifndef FSDIRENTRY_H
 #define FSDIRENTRY_H
 
