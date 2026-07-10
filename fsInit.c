@@ -43,6 +43,8 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 		if (loadFreeSpace(vcb.fatStart, vcb.fatBlocks) != 0){
 			return -1;
 		}
+		
+		setFreeSpaceState(vcb.freeChainHead, vcb.freeBlockCount);
 
 		return 0;
 	}
