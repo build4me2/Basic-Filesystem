@@ -1,8 +1,8 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
 * Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
-* 	       Pailano, Nikita Shanker
-* Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
+* 		Pailano, Nikita Shanker
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922561612
 * GitHub-Name::  build4me2
 * Group-Name::  Meow Meow
 * Project:: Basic File System
@@ -150,7 +150,12 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 */
 int loadFreeSpace (uint64_t fatStart, uint64_t fatBlocks) {
     
-	uint64_t bytes = vcb.fatBlocks * FS_DEFAULT_BLOCK_SIZE;
+	if (fat != NULL) {		// re-mounting
+    	free(fat);
+    	fat = NULL;
+	}
+	
+	uint64_t bytes = fatBlocks * volumeBlockSize;
 
     fat = malloc(bytes);
 
@@ -158,24 +163,19 @@ int loadFreeSpace (uint64_t fatStart, uint64_t fatBlocks) {
         return -1;
     }
 
-    if (LBAread(fat, vcb.fatBlocks, vcb.fatStart) != vcb.fatBlocks) {
+	/* Read FAT from disk, free memory if read fails*/
+    if (LBAread(fat, fatBlocks, fatStart) != fatBlocks) {
         free(fat);
         fat = NULL;
         return -1;
     }
 
-    fatEntries = bytes / sizeof(uint32_t);      //FAT entries from total bytes read
+	fatStartBlock = fatStart;
+	fatBlockCount = fatBlocks;
 
-    vcb.freeBlockCount = 0;
+	//Total blocks from total bytes read
+	totalBlockCount = (fatBlocks * volumeBlockSize) / sizeof(uint32_t);
 
-    /*
-    * Counts how many blocks are free
-    */
-    for (uint64_t i = 0; i < fatEntries; i++) {
-        if (fat[i] == 0) {
-            vcb.freeBlockCount++;
-        }
-    }
 
     return 0;
 }
@@ -308,27 +308,22 @@ int writeFreeSpace (void) {
         return -1;  
     }
 
-
+	/* writes updated fat to disk*/
     if (LBAwrite(fat, vcb.fatBlocks, vcb.fatStart) != vcb.fatBlocks) {
         return -1;
     }
 
-    // vcb.freeBlockCount = freeBlocks;		//Updates VCB metadata
 
-    // if (writeVCB() != 0) {
-    //     return -1;
-    // }
-
-    return 0;
+    return writeVCB();;
 }
 
 /*
 * Final flush and releases the RAM.
 */
 void closeFreeSpace (void) {
-    if (fat != NULL) {
+    
+	if (fat != NULL) {
         writeFreeSpace();       //Saves FAT
-		writeVCB();				//Saves VCB
         free(fat);
         fat = NULL;
     }
