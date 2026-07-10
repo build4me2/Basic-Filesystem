@@ -17,9 +17,11 @@
 **************************************************************/
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "fsLow.h"
 #include "fsFreeSpace.h"
+#include "fsVCB.h"
 
 /*
 * The module's single source of truth. Static so no other file can
@@ -28,11 +30,13 @@
 * behind this file's functions.
 */
 static uint32_t *fat = NULL;		// RAM cache of the whole table
-static uint64_t fatStartBlock;		//first LBA block the table occupies
+static uint64_t fatStartBlock;		// first LBA block the table occupies
 static uint64_t fatBlockCount;		// how many blocks the table occupies
-static uint64_t totalBlockCount;	// blocks in the volum
-static uint32_t freeChainHead;		//first block of the free chain
-static uint64_t freeBlockCount;		//tracked so queries stay O(1)
+static uint64_t fatEntries;			// number of FAT entries
+static uint64_t totalBlockCount;	// blocks in the volume
+static uint32_t freeChainHead;		// first block of the free chain
+static uint64_t freeBlockCount;		// tracked so queries stay O(1)
+static uint64_t freeBlocks;			// number of free blocks
 
 /*
 * The design fixes the volume at 512-byte blocks. fsLow offers no
@@ -140,7 +144,41 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 }
 
 
-// int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks)
+/*
+* Rebuilds the RAM cache from disk, takes allocation from the caller, so this
+* module never depends on VCB internals.
+*/
+int loadFreeSpace (uint64_t fatStart, uint64_t fatBlocks) {
+    
+	uint64_t bytes = vcb.fatBlocks * FS_DEFAULT_BLOCK_SIZE;
+
+    fat = malloc(bytes);
+
+    if (fat == NULL) {
+        return -1;
+    }
+
+    if (LBAread(fat, vcb.fatBlocks, vcb.fatStart) != vcb.fatBlocks) {
+        free(fat);
+        fat = NULL;
+        return -1;
+    }
+
+    fatEntries = bytes / sizeof(uint32_t);      //FAT entries from total bytes read
+
+    vcb.freeBlockCount = 0;
+
+    /*
+    * Counts how many blocks are free
+    */
+    for (uint64_t i = 0; i < fatEntries; i++) {
+        if (fat[i] == 0) {
+            vcb.freeBlockCount++;
+        }
+    }
+
+    return 0;
+}
 
 /*
 * Mount-path seed: hands the module the free chain head and count
@@ -260,4 +298,41 @@ uint64_t getFreeBlockCount(void) {
 	return freeBlockCount;
 }
 
-// write and close
+/*
+* Writes and persists FAT and the VCB that mirrors it in one call, 
+* as they are in one state, should not be written separately.
+*/
+int writeFreeSpace (void) {
+
+    if (fat == NULL){
+        return -1;  
+    }
+
+
+    if (LBAwrite(fat, vcb.fatBlocks, vcb.fatStart) != vcb.fatBlocks) {
+        return -1;
+    }
+
+    // vcb.freeBlockCount = freeBlocks;		//Updates VCB metadata
+
+    // if (writeVCB() != 0) {
+    //     return -1;
+    // }
+
+    return 0;
+}
+
+/*
+* Final flush and releases the RAM.
+*/
+void closeFreeSpace (void) {
+    if (fat != NULL) {
+        writeFreeSpace();       //Saves FAT
+		writeVCB();				//Saves VCB
+        free(fat);
+        fat = NULL;
+    }
+
+    fatEntries = 0;
+    freeBlocks = 0;
+}

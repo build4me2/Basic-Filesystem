@@ -60,7 +60,7 @@ int writeVCB(void){
 	return 0;
 }*/
 
-int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks){
+/*int loadFreeSpace(uint64_t fatStart, uint64_t fatBlocks){
 	(void) fatStart;
 	(void) fatBlocks;
 
@@ -75,7 +75,7 @@ int writeFreeSpace(void){
 
 void closeFreeSpace(void){
 	printf("via stubcode: closeFreeSpace has been called\n");
-}
+}*/
 
 #endif
 // End - STUB CODE FOR 'fsInit.c' TESTING
