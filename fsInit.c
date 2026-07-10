@@ -1,16 +1,16 @@
 /**************************************************************
 * Class::  CSC-415-01 Summer 2026
-* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin 
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
 * 	       Pailano, Nikita Shanker
-* Student IDs::  924844476,DIANE, 925064579, JUSTIN, 922562612
-* GitHub-Name::  
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922561612
+* GitHub-Name::  build4me2
 * Group-Name::  Meow Meow
 * Project:: Basic File System
 *
 * File:: fsInit.c
 *
 * Description::  Checks VCB status and handles startup
-*		initializations of freespace and the root directory
+*		initializations for freespace and the root directory.
 **************************************************************/
 #include <stdlib.h>
 #include <unistd.h>
@@ -31,7 +31,7 @@
 /* initFileSystem: 
 *	vcbStatus determines if mounting to existing 
 *	volume or else builds a new Milestone1 volume
-*	While formatting, data is recorded in the VCB via fsInit
+*	While formatting, data is recorded in the VCB via fsInit.
 */
 int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 	printf ("Initializing File System with %ld blocks with a block size of %ld\n", 
@@ -40,7 +40,6 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 	int vcbStatus = checkVCB(numberOfBlocks, blockSize);
 
 	if (vcbStatus == FSINIT_VCB_VALID){
-		//	(swap args after teammates fatStart, fatBlocks 'pending names')
 		if (loadFreeSpace(vcb.fatStart, vcb.fatBlocks) != 0){
 			return -1;
 		}
