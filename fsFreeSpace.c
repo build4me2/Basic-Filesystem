@@ -98,14 +98,18 @@ int initFreeSpace(uint64_t totalBlocks, uint64_t blockSize) {
 	memset(fat, 0, fatBlocks * blockSize);
 
 	/*
-	* Reserve block 0 (VCB) and the FAT's own blocks by making each
-	* a one-block chain nothing links to. The allocator only hands
-	* out blocks reachable from the free chain, so these can never
-	* be given away.
-	*/
-	for (uint64_t i = 0; i <= fatBlocks; i++) {
-		fat[i] = FAT_EOC;
-	}
+      	* Block 0 (VCB) is a one-block chain nothing links to. The FAT's
+      	* own blocks are threaded into ONE chain of their own, ending in
+      	* EOC, so the table can be read by the same chain-walking method
+      	* used for any file - no special code or stored length needed to
+      	* traverse it. Neither chain is reachable from the free chain,
+      	* so the allocator can never hand these blocks out.
+      	*/
+      	fat[0] = FAT_EOC;
+      	for (uint64_t i = 1; i < fatBlocks; i++) {
+              	fat[i] = (uint32_t)(i + 1);
+      	}
+      	fat[fatBlocks] = FAT_EOC;
 
 	/*
 	* Thread every remaining block into ONE free chain: each block
