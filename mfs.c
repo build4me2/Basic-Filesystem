@@ -100,14 +100,27 @@ int fs_stat(const char *path, struct fs_stat *buf) {
 	return 0;
 }
 
-uint32_t targetEntry;
-
+/*
+ * Deletes a file from the filesystem. It uses the path parser to locate
+ * the file entry within its parent directory. It verifies the 
+ * target path is an existing file. If valid, the FAT block allocation
+ * chain is recycled and attached back to the free space list, places a 
+ * deletion marker (0xE5) in the parent directory entry, and writes the parent
+ *  directory back to the storage layer.
+ * Returns 0 if successful, -1 if the path is invalid or a disk write fails,
+ * -2 if the target is a directory and not a file, and -4 if free space
+ *  management breaks
+ */
 int fs_delete(const char *path) {
     ppInfo_t pp;
 
+	if (path == NULL || strcpm(path, "/") == 0) {
+		return -2;
+	}
+
     //resolve path using parsePath
     if (parsePath(path, &pp) != 0) {
-            return -1; //path resoultion failed 
+            return -1; //path resolution failed 
 
     }
 
@@ -121,13 +134,15 @@ int fs_delete(const char *path) {
 	dirEntry_t targetEntry = pp.parent[pp.index];
 
 	//validate that it is a file and not a directory
-	if (targetEntry.flags &DE_DIRECTORY) {
+	if (targetEntry.flags & DE_DIRECTORY) {
 		ppRelease(&pp);
-		return -2; //target is a file and not a directory
+		return -2; //target is a directory and not a file
 	}
 
-    if (targetEntry.startBlock != 0 && targetEntry.startBlock != FAT_EOC) {
-            
+	//release file data blocks
+    if(targetEntry.startBlock !=0 && targetEntry.startBlock != FAT_EOC
+			&& targetEntry.startBlock != FAT_INVALID) {
+
 		if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
 			ppRelease(&pp);
 			return -4;
@@ -136,33 +151,64 @@ int fs_delete(const char *path) {
 		vcb.freeChainHead = getFreeChainHead();
 		vcb.freeBlockCount = getFreeBlockCount();
 
-
-        //write updates to disk 
-        writeFreeSpace();
+        if (writeFreeSpace() != 0) {
+			ppRelease(&pp);
+			return -4;
+		}
     }
 
-        //invalidate the entry slot in the parent directory memory space
-    pp.parent[pp.index].name[0] = (char)0xE5;
+    //mark parent directory slot as deleted 
+   	pp.parent[pp.index].name[0] = (char)0xE5;
+	pp.parent[pp.index].flags &= ~DE_IN_USE;
 
-	uint64_t parentBlockNumber = vcb.rootDirStart;
-	if (strcmp(pp.parent[0].name, ".") == 0) {
-		parentBlockNumber = pp.parent[0].startBlock;
-	} 
+	//get parent directory start block from "." entry
+	uint64_t parentBlockNumber = pp.parent[0].startBlock;
 
-	LBAwrite(pp.parent, 1, parentBlockNumber);
+	//calculate number of blocks needed for parent directory
+    uint64_t directoryBlockCount = (pp.parent[0].size +
+		vcb.blockSize - 1) / vcb.blockSize;
+	
+	if (directoryBlockCount == 0) {
+		ppRelease(&pp);
+		return -1;
+	}
+
+    //write the updated parent directory back to disk
+    if (LBAwrite(pp.parent, directoryBlockCount, parentBlockNumber)
+				 != directoryBlockCount) {
+
+  			 ppRelease(&pp);
+  			 return -1; //write failure
+	}
 
 	ppRelease(&pp);
     return 0;
 
     }
 
+/*
+ * Removes an empty directory from the filesystem. After resolving the 
+ * path, it verifies that the target path is a directory and checks if
+ * it is empty. If empty, the function releases its FAT allocation chain
+ * and writes with writeFreeSpace(), marks the parent folder entry
+ * with the deletion token (0xE5), and writes the updated parent directory to
+ * storage 
+ * Returns 0 if successful, -1 if the path is invalid or disk write fails,
+ * -2 if target is a file and not a directory, -3 if the directory is not empty,
+ *  -4 if releasing allocation chain failure, and -5 if out of memory 
+ */
 
-int fs_rmdir(char *pathname) {
-    ppInfo_t pp;
+int fs_rmdir(const char *pathname) {
+	ppInfo_t pp;
+
+	//prevent removing root directory
+	if (pathname == NULL || strcmp(pathname, "/") == 0) {
+		return -2;
+	}
 
     //resolve path
     if (parsePath(pathname, &pp) != 0) {
-            return -1; //invalid path
+        return -1; //invalid path
     }
 
     //validate directory exists
@@ -181,64 +227,105 @@ int fs_rmdir(char *pathname) {
 
 	//allocate a block buffer to check if the directory is empty 
 	dirEntry_t *blockBuffer = malloc(vcb.blockSize);
-	if(!blockBuffer) {
+
+	if(blockBuffer == NULL) {
 		ppRelease(&pp);
 		return -5; //out of memory 
 	}
 
-	uint64_t dirBlock = (uint32_t)targetEntry.startBlock;
+	uint64_t dirBlock = targetEntry.startBlock;
+
+	if (dirBlock == FAT_INVALID) {
+		free(blockBuffer);
+		ppRelease(&pp);
+		return -4;
+	}
+
 	int entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
 
+	//check for blocks for files other than "." or ".."
+    while (dirBlock != 0 && dirBlock != FAT_EOC && dirBlock != FAT_INVALID) {
 
-    while (dirBlock != 0 && dirBlock != FAT_EOC) {
 		//read a data block from disk into block buffer
-        LBAread(blockBuffer, 1, dirBlock);
+        if (LBAread(blockBuffer, 1, dirBlock) != 1) {
+			free(blockBuffer);
+			ppRelease(&pp);
+			return -1; //filesystem read failure
+		}
 
 		for (int i = 0; i < entriesPerBlock; i++) {
-        //break if unlitialized boundry or empty marker is hit 
-        if (blockBuffer[i].name[0] == '\0') {
-			dirBlock = FAT_EOC;
-            break;
-        }
+        	//break if uninitialized boundary or empty marker is hit 
+       		if (blockBuffer[i].name[0] == '\0') {
+				dirBlock = FAT_EOC; //end of directory content 
+            	break;
+        	}
 
-        //verify if slots are occupied other than "." and ".."
-        if ((uint8_t)blockBuffer[i].name[0] != 0xE5) {
-            if (strcmp(blockBuffer[i].name, ".") != 0 && 
-			strcmp(blockBuffer[i].name, "..") != 0) {
+        	//verify if slots are occupied other than "." and ".."
+        	if ((uint8_t)blockBuffer[i].name[0] != 0xE5) {
+            	if (strcmp(blockBuffer[i].name, ".") != 0 && 
+					strcmp(blockBuffer[i].name, "..") != 0) {
+					free(blockBuffer);
+					ppRelease(&pp);
+               		return -3; //directory is not empty 
+            	}
+        	}
+		}
+
+		if (dirBlock != FAT_EOC) {
+			dirBlock = getNextBlock(dirBlock);
+
+			if (dirBlock == FAT_INVALID) {
 				free(blockBuffer);
 				ppRelease(&pp);
-                return -3; //directory is not empty 
-            }
-        }
+				return -4;
+			}
+		}
 	}
 
-
-	if (dirBlock != FAT_EOC) {
-		dirBlock = getNextBlock(dirBlock);
-	}
-	}
 	free(blockBuffer);
 
-	//link directory's blocks back to the front of the VCB's free chain list
-	if(currentBlock !=0 && targetEntry.startBlock != FAT_EOC) {
+	//free directory's data blocks 
+	if(targetEntry.startBlock !=0 && targetEntry.startBlock != FAT_EOC
+	   && targetEntry.startBlock != FAT_INVALID) {
 		if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
 			ppRelease(&pp);
 			return -4;
 		}
+
 		vcb.freeChainHead = getFreeChainHead();
 		vcb.freeBlockCount = getFreeBlockCount();
-		writeFreeSpace();
+
+		if (writeFreeSpace() != 0) {
+			ppRelease(&pp);
+			return -4;
+		}
 
 	}
 
-   pp.parent[pp.index].name[0] = (char)0xE5;
+    //mark parent directory slot as deleted 
+    pp.parent[pp.index].name[0] = (char)0xE5;
+	pp.parent[pp.index].flags &= ~DE_IN_USE;
    
-   uint64_t parentBlockNumber = vcb.rootDirStart;
-   if (strcmp(pp.parent[0].name, ".") == 0) {
-	parentBlockNumber = pp.parent[0].startBlock;
-   } 
+    //get parent directory start block from "." entry
+    uint64_t parentBlockNumber = pp.parent[0].startBlock;
 
-   LBAwrite(pp.parent, 1, parentBlockNumber);
+    //calculate number of blocks needed
+    uint64_t directoryBlockCount = (pp.parent[0].size +
+		vcb.blockSize - 1) / vcb.blockSize;
+
+	if (directoryBlockCount == 0) {
+		ppRelease(&pp);
+		return -1;
+	}
+   
+    //flush the updated parent directory back to disk
+    if (LBAwrite(pp.parent, directoryBlockCount, parentBlockNumber)
+				 != directoryBlockCount) {
+
+  			 ppRelease(&pp);
+  			 return -1; //write failure
+	}
+
 
    ppRelease(&pp);
    return 0;
