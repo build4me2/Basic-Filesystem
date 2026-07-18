@@ -18,7 +18,10 @@
 #include "mfs.h"
 #include "fsPath.h"
 #include "fsVCB.h"
-
+#include "fsLow.h"
+#include "fsFreeSpace.h"
+#include <string.h>
+#include <stdlib.h>
 /*
 * The single lookup under every path query: resolve, then copy
 * the found entry OUT of the parent buffer. A copy insteadof  a
@@ -95,4 +98,149 @@ int fs_stat(const char *path, struct fs_stat *buf) {
 	buf->st_createtime = (time_t)entry.timeCreated;
 
 	return 0;
+}
+
+uint32_t targetEntry;
+
+int fs_delete(const char *path) {
+    ppInfo_t pp;
+
+    //resolve path using parsePath
+    if (parsePath(path, &pp) != 0) {
+            return -1; //path resoultion failed 
+
+    }
+
+    //validate target file exists 
+    if (pp.index == PP_INDEX_NOT_FOUND) {
+		ppRelease(&pp);
+        return -1; //target file does not exist 
+    }
+
+	//get the copy of target directory entry from the parent array 
+	dirEntry_t targetEntry = pp.parent[pp.index];
+
+	//validate that it is a file and not a directory
+	if (targetEntry.flags &DE_DIRECTORY) {
+		ppRelease(&pp);
+		return -2; //target is a file and not a directory
+	}
+
+    if (targetEntry.startBlock != 0 && targetEntry.startBlock != FAT_EOC) {
+            
+		if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
+			ppRelease(&pp);
+			return -4;
+		}
+
+		vcb.freeChainHead = getFreeChainHead();
+		vcb.freeBlockCount = getFreeBlockCount();
+
+
+        //write updates to disk 
+        writeFreeSpace();
+    }
+
+        //invalidate the entry slot in the parent directory memory space
+    pp.parent[pp.index].name[0] = (char)0xE5;
+
+	uint64_t parentBlockNumber = vcb.rootDirStart;
+	if (strcmp(pp.parent[0].name, ".") == 0) {
+		parentBlockNumber = pp.parent[0].startBlock;
+	} 
+
+	LBAwrite(pp.parent, 1, parentBlockNumber);
+
+	ppRelease(&pp);
+    return 0;
+
+    }
+
+
+int fs_rmdir(char *pathname) {
+    ppInfo_t pp;
+
+    //resolve path
+    if (parsePath(pathname, &pp) != 0) {
+            return -1; //invalid path
+    }
+
+    //validate directory exists
+    if (pp.index == PP_INDEX_NOT_FOUND) {
+		ppRelease(&pp);
+        return -1; 
+    }
+
+    dirEntry_t targetEntry = pp.parent[pp.index];
+
+	//validate that it is a directory and not a file
+	if (!(targetEntry.flags & DE_DIRECTORY)) {
+		ppRelease(&pp);
+		return -2;
+	}
+
+	//allocate a block buffer to check if the directory is empty 
+	dirEntry_t *blockBuffer = malloc(vcb.blockSize);
+	if(!blockBuffer) {
+		ppRelease(&pp);
+		return -5; //out of memory 
+	}
+
+	uint64_t dirBlock = (uint32_t)targetEntry.startBlock;
+	int entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
+
+
+    while (dirBlock != 0 && dirBlock != FAT_EOC) {
+		//read a data block from disk into block buffer
+        LBAread(blockBuffer, 1, dirBlock);
+
+		for (int i = 0; i < entriesPerBlock; i++) {
+        //break if unlitialized boundry or empty marker is hit 
+        if (blockBuffer[i].name[0] == '\0') {
+			dirBlock = FAT_EOC;
+            break;
+        }
+
+        //verify if slots are occupied other than "." and ".."
+        if ((uint8_t)blockBuffer[i].name[0] != 0xE5) {
+            if (strcmp(blockBuffer[i].name, ".") != 0 && 
+			strcmp(blockBuffer[i].name, "..") != 0) {
+				free(blockBuffer);
+				ppRelease(&pp);
+                return -3; //directory is not empty 
+            }
+        }
+	}
+
+
+	if (dirBlock != FAT_EOC) {
+		dirBlock = getNextBlock(dirBlock);
+	}
+	}
+	free(blockBuffer);
+
+	//link directory's blocks back to the front of the VCB's free chain list
+	if(currentBlock !=0 && targetEntry.startBlock != FAT_EOC) {
+		if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
+			ppRelease(&pp);
+			return -4;
+		}
+		vcb.freeChainHead = getFreeChainHead();
+		vcb.freeBlockCount = getFreeBlockCount();
+		writeFreeSpace();
+
+	}
+
+   pp.parent[pp.index].name[0] = (char)0xE5;
+   
+   uint64_t parentBlockNumber = vcb.rootDirStart;
+   if (strcmp(pp.parent[0].name, ".") == 0) {
+	parentBlockNumber = pp.parent[0].startBlock;
+   } 
+
+   LBAwrite(pp.parent, 1, parentBlockNumber);
+
+   ppRelease(&pp);
+   return 0;
+
 }

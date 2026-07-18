@@ -31,7 +31,7 @@ vcb_t vcb;
  */
 int writeVCB(void) {
 
-    /*
+   /*
     * The chain head and free count move on every allocation, and
     * their live values are owned by the free space module. Pulling
     * them here, at the moment of the write, means block 0 always
@@ -40,7 +40,7 @@ int writeVCB(void) {
     vcb.freeChainHead = getFreeChainHead();
     vcb.freeBlockCount = getFreeBlockCount();
 
-    //make sure VCB fits in one block 
+    //make sure VCB fits in one logical block of the volume
     if (sizeof(vcb_t) > vcb.blockSize) {
         return -1;
     }
@@ -81,7 +81,7 @@ int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize) {
         return -1;
     }
 
-    //make sure VCB fits in one block 
+    //make sure VCB fits in one block of the volume
     if (sizeof(vcb_t) > blockSize) {
         return -1;
     }
@@ -89,14 +89,14 @@ int checkVCB(uint64_t numberOfBlocks, uint64_t blockSize) {
     memcpy(&vcb, buffer, sizeof(vcb));
 
 
-    //verify if the volume has been formatted by checking the magic number 
+    //verify the volume contains a valid filesystem by checking the magic number 
     if (vcb.magic != FS_MAGIC) {
         //initialize the VCB for a new filesystem 
         vcb.magic = FS_MAGIC;
         vcb.totalBlocks = numberOfBlocks;
         vcb.blockSize = blockSize;
 
-        //logical block 0 is reserved for the VCB, so the FAT starts at block 1
+        //logical block 0 is reserved for the VCB so the FAT starts at the next block
         vcb.fatStart = 1;
 
         //calculate the number of blocks needed for the FAT
