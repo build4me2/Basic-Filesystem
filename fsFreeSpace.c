@@ -271,14 +271,54 @@ uint32_t extendChain(uint32_t chainStart, uint64_t count) {
 }
 
 /*
-* Stub for this milestone. Releasing chains is explicitly not
-* required; returning -1 keeps any accidental caller from
-* believing blocks were freed when nothing happened.
+* Splices a whole chain back onto the free chain. The length is
+* discovered by walking to EOC, per the published contract, so a
+* caller can never pass a wrong count and leak blocks. The walk
+* happens BEFORE any link changes, so a corrupt chain is refused
+* with the table untouched - same all-or-nothing rule as
+* allocateBlocks. RAM only: the caller decides when the state is
+* consistent enough to persist with writeFreeSpace.
 */
 int releaseBlocks(uint32_t chainStart) {
-	(void)chainStart;
-	return -1;
+	/*
+	* Blocks 0 through the FAT's last block are the volume's
+	* metadata; putting any of them on the free chain would let the
+	* allocator hand out the VCB or the table itself later.
+	*/
+	if (fat == NULL || chainStart >= totalBlockCount
+			|| chainStart <= fatBlockCount) {
+		return -1;
+	}
+
+	/*
+	* Walk to the chain's tail, validating every hop: a link
+	* outside the table means corruption, and a count exceeding
+	* the volume means the chain loops - without this bound a
+	* cyclic chain would walk forever.
+	*/
+	uint64_t count = 1;
+	uint32_t current = chainStart;
+	while (fat[current] != FAT_EOC) {
+		if (fat[current] >= totalBlockCount || count > totalBlockCount) {
+			return -1;
+		}
+		current = fat[current];
+		count++;
+	}
+
+	/*
+	* Head splice: the released tail takes over the current free
+	* head and the released start becomes the new head. O(chain
+	* length) with no searching - the mirror of how allocateBlocks
+	* carves from the head.
+	*/
+	fat[current] = freeChainHead;
+	freeChainHead = chainStart;
+	freeBlockCount += count;
+
+	return 0;
 }
+
 
 /*
 * One chain hop from the RAM cache. Every file read and seek is
