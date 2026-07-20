@@ -22,6 +22,85 @@
 #include "fsFreeSpace.h"
 #include <string.h>
 #include <stdlib.h>
+
+#define FS_CWD_MAX 4096
+
+//temporary; expected from directory (loading cwd dir)
+dirEntry_t *loadDirectory(uint64_t startBlock);
+
+static char currentWorkingPath[FS_CWD_MAX] = "/";
+static dirEntry_t *rootDirectory = NULL;
+static dirEntry_t *currentDirectory = NULL;
+
+static int initCwdState(void){
+	if (rootDirectory == NULL){
+		rootDirectory = loadDirectory(vcb.rootDirStart);
+
+		if (rootDirectory == NULL){
+			return -1;
+		}
+
+		if (currentDirectory == NULL){
+			currentDirectory = rootDirectory;
+		}
+
+		setPathStart(rootDirectory, currentDirectory);
+	}
+
+	return 0;
+}
+
+static int saveCwdPath(char *pathname){
+	if (strcmp(pathname, ".") == 0){
+		return 0;
+	}
+
+	if (strcmp(pathname, "/") == 0){
+		strcpy(currentWorkingPath, "/");
+		return 0;
+	}
+
+	if (strcmp(pathname, "..") == 0){
+		if (strcmp(currentWorkingPath, "/") != 0){
+			char *lastSlash = strrchr(currentWorkingPath, '/');
+
+			if (lastSlash == currentWorkingPath){
+				currentWorkingPath[1] = '\0';
+			} else if (lastSlash != NULL) {
+				*lastSlash = '\0';
+			}
+		}
+		return 0;
+	}
+
+	if (pathname[0] == '/'){
+		if (strlen(pathname) >= FS_CWD_MAX){
+			return -1;
+		}
+
+		strcpy (currentWorkingPath, pathname);
+		return 0;
+	}
+
+	if (strcmp(currentWorkingPath, "/") == 0){
+		if ((strlen(pathname) + 2) > FS_CWD_MAX){
+			return -1;
+		}
+
+		strcpy(currentWorkingPath, "/");
+		strcat(currentWorkingPath, pathname);
+		return 0;
+	}
+
+	if ((strlen(currentWorkingPath) + strlen(pathname) + 2) > FS_CWD_MAX){
+		return -1;
+	}
+
+	strcat(currentWorkingPath, "/");
+	strcat(currentWorkingPath, pathname);
+
+	return 0;
+}
 /*
 * The single lookup under every path query: resolve, then copy
 * the found entry OUT of the parent buffer. A copy insteadof  a
@@ -111,10 +190,10 @@ int fs_stat(const char *path, struct fs_stat *buf) {
  * -2 if the target is a directory and not a file, and -4 if free space
  *  management breaks
  */
-int fs_delete(const char *path) {
+int fs_delete(char *path) {
     ppInfo_t pp;
 
-	if (path == NULL || strcpm(path, "/") == 0) {
+	if (path == NULL || strcmp(path, "/") == 0) {
 		return -2;
 	}
 
@@ -330,4 +409,74 @@ int fs_rmdir(const char *pathname) {
    ppRelease(&pp);
    return 0;
 
+}
+
+// fs_getcwd
+// Current working directory path is copied into the pathname.
+char * fs_getcwd(char *pathname, size_t size){
+	if (pathname == NULL || size == 0){
+		return NULL;
+	}
+
+	if ((strlen(currentWorkingPath) + 1) > size){
+		return NULL;
+	}
+
+	strcpy(pathname, currentWorkingPath);
+
+	return pathname;
+}
+
+// fs_setcwd
+// Current working directory changes when pathname is of a valid directory.
+int fs_setcwd(char *pathname){
+	if (pathname == NULL || pathname[0] == '\0'){
+		return -1;
+	}
+
+	if (initCwdState() != 0){
+		return -1;
+	}
+
+	ppInfo_t pp;
+
+	if (parsePath(pathname, &pp) != 0){
+		return -1;
+	}
+
+	if (pp.index == PP_INDEX_NOT_FOUND){
+		ppRelease(&pp);
+		return -1;
+	}
+
+	dirEntry_t targetEntry = pp.parent[pp.index];
+
+	if ((targetEntry.flags & DE_DIRECTORY) == 0){
+		ppRelease(&pp);
+		return -1;
+	}
+
+	dirEntry_t *newDirectory = loadDirectory(targetEntry.startBlock);
+
+	if (newDirectory == NULL){
+		ppRelease(&pp);
+		return -1;
+	}
+
+	if (saveCwdPath(pathname) != 0){
+		free(newDirectory);
+		ppRelease(&pp);
+		return -1;
+	}
+
+	ppRelease(&pp);
+
+	if (currentDirectory != NULL && currentDirectory != rootDirectory){
+		free(currentDirectory);
+	}
+
+	currentDirectory = newDirectory;
+	setPathStart(rootDirectory, currentDirectory);
+
+	return 0;
 }
