@@ -27,14 +27,11 @@
 
 #define FS_CWD_MAX 4096
 
-//temporary; expected from directory (loading cwd dir)
-dirEntry_t *loadDirectory(uint64_t startBlock);
-
 static char currentWorkingPath[FS_CWD_MAX] = "/";
 static dirEntry_t *rootDirectory = NULL;
 static dirEntry_t *currentDirectory = NULL;
 
- int initCwdState(void){
+int initCwdState(void){
 	if (rootDirectory == NULL){
 		rootDirectory = loadDirectory(vcb.rootDirStart);
 
