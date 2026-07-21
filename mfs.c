@@ -187,6 +187,135 @@ int fs_stat(const char *path, struct fs_stat *buf) {
 }
 
 /*
+ * Creates a new empty directory. Resolves the path with parsePath;
+ * pp.parent is already the loaded entry table for the containing
+ * directory (slot 0 is "." per the fs_delete/fs_rmdir convention),
+ * so no separate read is needed here. Allocates fresh blocks for
+ * the new directory's own "." / ".." table, writes it, then adds
+ * an entry for it into the parent's table and flushes the parent.
+ * Returns 0 on success, -1 on invalid path, -2 if the name already
+ * exists, -3 if the parent directory has no free slot, -4 on a
+ * free-space alloc/release failure, -5 on out of memory.
+ */
+int fs_mkdir (const char *pathname, mode_t mode) {
+	(void) mode;
+
+	ppInfo_t pp;
+	int64_t now;
+	int entriesPerBlock;
+	int totalSlots;
+	int freeSlot =-1;
+	uint32_t newStart;
+	dirEntry_t *newDirectory;
+	uint64_t parentBLockNumber;
+	uint64_t parentBlockCount;
+
+	if (pathname == NULL) {
+		return -1;
+	}
+
+	if (parsePath(pathname, &pp) != 0) {
+		return -1;
+	}
+
+	if (pp.index != PP_INDEX_NOT_FOUND) {
+		ppRelease (&pp);
+		return -2;
+	}
+
+	entriesPerBlock = vcb.blockSize / sizeof (dirEntry_t);
+	totalSlots = (int) ((pp.parent[0].size + vcb.blockSize - 1) / vcb.blockSize) * entriesPerBlock;
+
+	for (int i = 0; i < totalSlots; i++) {
+		if ((pp.parent[i].flags & DE_IN_USE) == 0) {
+			freeSlot = i;
+			break;
+		}
+	}
+
+	if (freeSlot == -1) {
+		ppRelease (&pp);
+		return -3;
+	}
+
+	newStart = allocateBlocks (ROOT_DIR_BLOCKS);
+	if (newStart == FAT_INVALID) {
+		ppRelease (&pp);
+		return-4;
+	}
+
+	newDirectory = malloc (ROOT_DIR_BLOCKS * vcb.blockSize);
+	if (newDirectory == NULL) {
+		releaseBlocks (newStart);
+		ppRelease (&pp);
+		return -5;
+	}
+
+	memset (newDirectory, 0, ROOT_DIR_BLOCKS * vcb.blockSize);
+
+	now = (int64_t) time (NULL);
+
+	strcpy (newDirectory[0].name, ".");
+	newDirectory[0].startBlock = newStart;
+	newDirectory[0].size = ROOT_DIR_BLOCKS * vcb.blockSize;
+	newDirectory[0].timeCreated = now;
+	newDirectory[0].timeModified = now;
+	newDirectory[0].timeAccessed = now;
+	newDirectory[0].flags = DE_IN_USE | DE_DIRECTORY;
+
+	strcpy (newDirectory[1].name, "..");
+	newDirectory[1].startBlock = pp.parent[0].startBlock;
+	newDirectory[1].size = pp.parent[0].size;
+	newDirectory[1].timeCreated = now;
+	newDirectory[1].timeModified = = now;
+	newDirectory[1].timeAccessed = now;
+	newDirectory[1].flags = DE_IN_USE | DE_DIRECTORY;
+
+	if (LBAwrite(newDirectory, ROOT_DIR_BLOCKS, newStart) != ROOT_DIR_BLOCKS) {
+		free (newDirectory);
+		releaseBlocks(newStart);
+		ppRelease(&pp);
+		return -1;
+	}
+
+	free (newDirectory);
+
+	memset (&pp.parent[freeSlot], 0, sizeof (dirEntry_t));
+	strncpy (pp.parent[freeSlot].name, pp.lastElement, sizeof (pp.parent[freeSlot].name) -1);
+
+	pp.parent[freeSlot].name[sizeof(pp.parent[freeSlot].name) - 1] = '\0';
+    
+	pp.parent[freeSlot].startBlock = newStart;
+	pp.parent[freeSlot].size = ROOT_DIR_BLOCKS * vcb.blockSize;
+	pp.parent[freeSlot].timeCreated = now;
+	pp.parent[freeSlot].timeModified = now;
+	pp.parent[freeSlot].timeAccessed = now;
+	pp.parent[freeSlot].flags = DE_IN_USE | DE_DIRECTORY;
+
+	parentBlockNumber = pp.parent[0].startBlock;
+	parentBlockCount = (pp.parent[0].size + vcb.blockSize - 1) / vcb.blockSize;
+
+	if (LBAwrite(pp.parent, parentBlockCount, parentBlockNumber) != parentBlockCount) {
+		releaseBlocks(newStart);
+		ppRelease(&pp);
+		return -1;
+	}
+
+	// Update the VCB free space info.
+	vcb.freeChainHead = getFreeChainHead();
+	vcb.freeBlockCount = getFreeBlockCount();
+	if (writeFreeSpace() != 0) {
+        // If this fails, we're in a weird state, but not much we can do here.
+		ppRelease(&pp);
+		return -4;
+	}
+
+	ppRelease(&pp);
+	return 0; // Success!
+
+
+
+/*
  * Deletes a file from the filesystem. It uses the path parser to locate
  * the file entry within its parent directory. It verifies the 
  * target path is an existing file. If valid, the FAT block allocation
