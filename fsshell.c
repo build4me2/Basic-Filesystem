@@ -1,9 +1,10 @@
 /**************************************************************
 * Class::  CSC-415-0# Spring 2024
-* Name::
-* Student IDs::
-* GitHub-Name::
-* Group-Name::
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
+*              Pailano, Nikita Shanker
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
+* GitHub-Name::  build4me2
+* Group-Name::  Meow Meow
 * Project:: Basic File System
 *
 * File:: fsShell.c
@@ -14,7 +15,6 @@
 * when you are ready to test that feature
 *
 **************************************************************/
-
 
 #include <stdlib.h>
 #include <unistd.h>
@@ -36,15 +36,15 @@
 #define DIRMAX_LEN		4096
 
 /****   SET THESE TO 1 WHEN READY TO TEST THAT COMMAND ****/
-#define CMDLS_ON	0
+#define CMDLS_ON	1
 #define CMDCP_ON	0
 #define CMDMV_ON	0
 #define CMDMD_ON	0
-#define CMDRM_ON	0
+#define CMDRM_ON	1
 #define CMDCP2L_ON	0
 #define CMDCP2FS_ON	0
-#define CMDCD_ON	0
-#define CMDPWD_ON	0
+#define CMDCD_ON	1
+#define CMDPWD_ON	1
 #define CMDTOUCH_ON	0
 #define CMDCAT_ON	0
 

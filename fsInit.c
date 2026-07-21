@@ -28,6 +28,9 @@
 #define FSINIT_VCB_INVALID 0
 #define FSINIT_VCB_ERROR -1
 
+//owned by mfs.c: loads root and seeds the cwd and path caches
+extern int initCwdState(void);
+
 /* initFileSystem: 
 *	vcbStatus determines if mounting to existing 
 *	volume or else builds a new Milestone1 volume
@@ -45,6 +48,16 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 		}
 		
 		setFreeSpaceState(vcb.freeChainHead, vcb.freeBlockCount);
+
+		
+     		 /*
+      		* Relative paths mean nothing without a current directory,
+      		* so mounting ends by loading root and seeding the cwd -
+      		* otherwise the first shell command would have no tree.
+      		*/
+      		if (initCwdState() != 0){
+              		return -1;
+      		}
 
 		return 0;
 	}
@@ -68,6 +81,12 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 		if (writeVCB() != 0){
 			return -1;
 		}
+
+		//same seeding on the format path: a brand new volume
+      		//must also come up with root as the current directory
+      		if (initCwdState() != 0){
+              		return -1;
+      		}
 
 		return 0;
 	}
