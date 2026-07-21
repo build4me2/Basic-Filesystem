@@ -22,6 +22,7 @@
 #include "fsdirEntry.h"
 #include "fsFreeSpace.h"
 #include "fsLow.h"
+#include "fsVCB.h"
 
 #define BLOCK_SIZE 512
 
@@ -83,4 +84,42 @@ int initRootDirectory (void) {
 
 uint64_t getRootDirStart(void) {
     return rootDirStartBlock;
+}
+
+/*
+* Reads a whole directory by walking its FAT chain block by
+* block. The walk itself sizes the buffer, so the disk's truth
+* decides the length and a fragmented directory reads correctly -
+* a contiguous multi-block read would silently corrupt the moment
+* chains stop being adjacent. NULL on any broken link, so a
+* corrupt chain surfaces as a failed load, never as a partial
+* directory the caller cannot detect.
+*/
+dirEntry_t *loadDirectory(uint64_t startBlock) {
+    uint64_t count = 0;
+    uint32_t block = (uint32_t)startBlock;
+    while (block != FAT_EOC) {
+        if (block == FAT_INVALID) {
+            return NULL;
+        }
+        count++;
+        block = getNextBlock(block);
+    }
+    if (count == 0) {
+        return NULL;
+    }
+
+    uint8_t *buffer = malloc(count * vcb.blockSize);
+    if (buffer == NULL) {
+        return NULL;
+    }
+    block = (uint32_t)startBlock;
+    for (uint64_t i = 0; i < count; i++) {
+        if (LBAread(buffer + i * vcb.blockSize, 1, block) != 1) {
+            free(buffer);
+            return NULL;
+        }
+        block = getNextBlock(block);
+    }
+    return (dirEntry_t *)buffer;
 }

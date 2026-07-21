@@ -258,16 +258,56 @@ uint32_t allocateBlocks(uint64_t count) {
 	return chainHead;
 }
 
+
 /*
-* Stub for this milestone. Growing an existing chain is not needed
-* yet (only format-time allocation is), but the prototype is part
-* of the published contract, so it exists and fails loudly instead
-* of pretending to work.
+* Appends count fresh blocks to the end of an existing chain and
+* returns the first appended block, or FAT_INVALID on any
+* failure. Built ON TOP of allocateBlocks instead of carving on
+* its own: the allocator already detaches an EOC-terminated slice
+* all-or-nothing, so extending becomes one link write and the two
+* paths can never disagree about how carving works. The tail walk
+* happens BEFORE the allocation, so a corrupt chain is refused
+* with nothing detached and nothing to roll back.
 */
 uint32_t extendChain(uint32_t chainStart, uint64_t count) {
-	(void)chainStart;
-	(void)count;
-	return FAT_INVALID;
+	/*
+	* Same metadata fence as releaseBlocks: a chain claiming to
+	* start inside the VCB or the FAT's own blocks is corruption,
+	* and extending it would thread file links through metadata.
+	*/
+	if (fat == NULL || count == 0 || chainStart >= totalBlockCount
+			|| chainStart <= fatBlockCount) {
+		return FAT_INVALID;
+	}
+
+	/*
+	* Find the tail, validating every hop and bounding the walk so
+	* a cyclic chain from a corrupt table terminates instead of
+	* spinning forever. Nothing is modified during this walk.
+	*/
+	uint64_t walked = 1;
+	uint32_t tail = chainStart;
+	while (fat[tail] != FAT_EOC) {
+		if (fat[tail] >= totalBlockCount || walked > totalBlockCount) {
+			return FAT_INVALID;
+		}
+		tail = fat[tail];
+		walked++;
+	}
+
+	uint32_t sliceStart = allocateBlocks(count);
+	if (sliceStart == FAT_INVALID) {
+		return FAT_INVALID;
+	}
+
+	/*
+	* The slice is already internally chained and EOC-terminated;
+	* replacing the old tail's EOC with the slice head is the
+	* entire append.
+	*/
+	fat[tail] = sliceStart;
+
+	return sliceStart;
 }
 
 /*

@@ -29,4 +29,13 @@ int initRootDirectory(void);
 //after init, it calls this to find out what block root directory starts on
 uint64_t getRootDirStart(void);
 
+
+/*
+* Loads a whole directory into a malloc'd buffer by walking its
+* FAT chain - the chain decides the length, so callers never pass
+* a count that could disagree with the disk. Caller owns the
+* buffer and must free it (unless a cache holds it; see fsPath).
+*/
+dirEntry_t *loadDirectory(uint64_t startBlock);
+
 #endif
