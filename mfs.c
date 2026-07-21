@@ -589,6 +589,213 @@ int fs_rmdir(const char *pathname) {
 
 }
 
+/*
+ * Moves or renames a file or directory. Resolves both paths with
+ * parsePath. If old and new parent are the SAME directory, this
+ * is a plain rename: the entry keeps its slot, only the name
+ * changes, and only one parent table needs writing back. If the
+ * parents differ, the entry is copied into a free slot in the new
+ * parent and cleared from the old one - two parent writes. Moving
+ * a DIRECTORY additionally requires updating that directory's own
+ * ".." entry on disk to point at the new parent, since ".." is
+ * the only place the parent link is recorded once a directory has
+ * moved out from under fsPath's parent tracking.
+ * Returns 0 on success, -1 on invalid path or disk failure, -2 if
+ * source does not exist, -3 if destination name already exists,
+ * -4 if the destination parent has no free slot.
+ */
+int fs_rename(const char *oldPath, const char *newPath) {
+	ppInfo_t oldPP, newPP;
+	dirEntry_t movedEntry;
+	int64_t now;
+
+	if (oldPath == NULL || newPath == NULL) {
+		return -1;
+	}
+
+	if (parsePath(oldPath, &oldPP) != 0) {
+		return -1;
+	}
+	if (oldPP.index == PP_INDEX_NOT_FOUND) {
+		ppRelease(&oldPP);
+		return -2; // source does not exist
+	}
+
+	movedEntry = oldPP.parent[oldPP.index];
+	now = (int64_t)time(NULL);
+
+	if (parsePath(newPath, &newPP) != 0) {
+		ppRelease(&oldPP);
+		return -1;
+	}
+	if (newPP.index != PP_INDEX_NOT_FOUND) {
+		ppRelease(&oldPP);
+		ppRelease(&newPP);
+		return -3; // destination name already exists
+	}
+
+	/*
+	* Same parent: rename in place. Comparing startBlock, since
+	* that's the parent's disk identity - two ppInfo_t results can
+	* point at the same physical directory even from different
+	* path strings (e.g. "./foo" and "/cwd/foo").
+	*/
+	if (oldPP.parent[0].startBlock == newPP.parent[0].startBlock) {
+		strncpy(oldPP.parent[oldPP.index].name, newPP.lastElement,
+			sizeof(oldPP.parent[oldPP.index].name) - 1);
+		oldPP.parent[oldPP.index].name[sizeof(oldPP.parent[oldPP.index].name) - 1] = '\0';
+		oldPP.parent[oldPP.index].timeModified = now;
+
+		uint64_t blockCount = (oldPP.parent[0].size + vcb.blockSize - 1) / vcb.blockSize;
+		uint32_t writeBlock = (uint32_t)oldPP.parent[0].startBlock;
+		int writeFailed = 0;
+		for (uint64_t b = 0; b < blockCount; b++) {
+			if (LBAwrite((uint8_t *)oldPP.parent + b * vcb.blockSize, 1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < blockCount - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+
+		ppRelease(&oldPP);
+		ppRelease(&newPP);
+		return writeFailed ? -1 : 0;
+	}
+
+	/*
+	* Different parents: find a free slot in the destination,
+	* write the moved entry there, then clear the old slot.
+	*/
+	int entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
+	int totalSlots = (int)((newPP.parent[0].size + vcb.blockSize - 1)
+		/ vcb.blockSize) * entriesPerBlock;
+	int freeSlot = -1;
+
+	for (int i = 0; i < totalSlots; i++) {
+		if ((newPP.parent[i].flags & DE_IN_USE) == 0) {
+			freeSlot = i;
+			break;
+		}
+	}
+	if (freeSlot == -1) {
+		ppRelease(&oldPP);
+		ppRelease(&newPP);
+		return -4; // destination directory full
+	}
+
+	memset(&newPP.parent[freeSlot], 0, sizeof(dirEntry_t));
+	newPP.parent[freeSlot] = movedEntry;
+	strncpy(newPP.parent[freeSlot].name, newPP.lastElement,
+		sizeof(newPP.parent[freeSlot].name) - 1);
+	newPP.parent[freeSlot].name[sizeof(newPP.parent[freeSlot].name) - 1] = '\0';
+	newPP.parent[freeSlot].timeModified = now;
+
+	/*
+	* If the moved item is a directory, its OWN ".." entry (slot 1
+	* of its own block) must point at the new parent - otherwise
+	* the moved directory's ".." would still resolve to its old
+	* location. This is written directly, bypassing loadDirectory,
+	* since only one field of one block needs to change.
+	*/
+	if (movedEntry.flags & DE_DIRECTORY) {
+		dirEntry_t *movedDir = loadDirectory(movedEntry.startBlock);
+		if (movedDir == NULL) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1;
+		}
+		movedDir[1].startBlock = newPP.parent[0].startBlock;
+		movedDir[1].size = newPP.parent[0].size;
+		movedDir[1].timeModified = now;
+
+		uint64_t movedBlockCount = (movedDir[0].size + vcb.blockSize - 1) / vcb.blockSize;
+		uint32_t writeBlock = (uint32_t)movedEntry.startBlock;
+		int writeFailed = 0;
+		for (uint64_t b = 0; b < movedBlockCount; b++) {
+			if (LBAwrite((uint8_t *)movedDir + b * vcb.blockSize, 1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < movedBlockCount - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+		free(movedDir);
+		if (writeFailed) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1;
+		}
+	}
+
+	// Write the new parent's table with the inserted entry
+	{
+		uint64_t newBlockCount = (newPP.parent[0].size + vcb.blockSize - 1) / vcb.blockSize;
+		uint32_t writeBlock = (uint32_t)newPP.parent[0].startBlock;
+		int writeFailed = 0;
+		for (uint64_t b = 0; b < newBlockCount; b++) {
+			if (LBAwrite((uint8_t *)newPP.parent + b * vcb.blockSize, 1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < newBlockCount - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+		if (writeFailed) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1;
+		}
+	}
+
+	// Clear the old slot
+	oldPP.parent[oldPP.index].name[0] = (char)0xE5;
+	oldPP.parent[oldPP.index].flags &= ~DE_IN_USE;
+
+	{
+		uint64_t oldBlockCount = (oldPP.parent[0].size + vcb.blockSize - 1) / vcb.blockSize;
+		uint32_t writeBlock = (uint32_t)oldPP.parent[0].startBlock;
+		int writeFailed = 0;
+		for (uint64_t b = 0; b < oldBlockCount; b++) {
+			if (LBAwrite((uint8_t *)oldPP.parent + b * vcb.blockSize, 1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < oldBlockCount - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+		if (writeFailed) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1; // entry now duplicated in both places - flag for team if this happens
+		}
+	}
+
+	ppRelease(&oldPP);
+	ppRelease(&newPP);
+	return 0;
+}
+
 // fs_getcwd
 // Current working directory path is copied into the pathname.
 char * fs_getcwd(char *pathname, size_t size){
