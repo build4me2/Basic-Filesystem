@@ -197,17 +197,17 @@ int fs_stat(const char *path, struct fs_stat *buf) {
  * exists, -3 if the parent directory has no free slot, -4 on a
  * free-space alloc/release failure, -5 on out of memory.
  */
-int fs_mkdir (const char *pathname, mode_t mode) {
-	(void) mode;
+int fs_mkdir(const char *pathname, mode_t mode) {
+	(void)mode; // unused: no permission bits in this filesystem
 
 	ppInfo_t pp;
 	int64_t now;
 	int entriesPerBlock;
 	int totalSlots;
-	int freeSlot =-1;
+	int freeSlot = -1;
 	uint32_t newStart;
 	dirEntry_t *newDirectory;
-	uint64_t parentBLockNumber;
+	uint64_t parentBlockNumber;
 	uint64_t parentBlockCount;
 
 	if (pathname == NULL) {
@@ -219,12 +219,13 @@ int fs_mkdir (const char *pathname, mode_t mode) {
 	}
 
 	if (pp.index != PP_INDEX_NOT_FOUND) {
-		ppRelease (&pp);
+		ppRelease(&pp);
 		return -2;
 	}
 
-	entriesPerBlock = vcb.blockSize / sizeof (dirEntry_t);
-	totalSlots = (int) ((pp.parent[0].size + vcb.blockSize - 1) / vcb.blockSize) * entriesPerBlock;
+	entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
+	totalSlots = (int)((pp.parent[0].size + vcb.blockSize - 1)
+		/ vcb.blockSize) * entriesPerBlock;
 
 	for (int i = 0; i < totalSlots; i++) {
 		if ((pp.parent[i].flags & DE_IN_USE) == 0) {
@@ -234,28 +235,27 @@ int fs_mkdir (const char *pathname, mode_t mode) {
 	}
 
 	if (freeSlot == -1) {
-		ppRelease (&pp);
+		ppRelease(&pp);
 		return -3;
 	}
 
-	newStart = allocateBlocks (ROOT_DIR_BLOCKS);
+	newStart = allocateBlocks(ROOT_DIR_BLOCKS);
 	if (newStart == FAT_INVALID) {
-		ppRelease (&pp);
-		return-4;
+		ppRelease(&pp);
+		return -4;
 	}
 
-	newDirectory = malloc (ROOT_DIR_BLOCKS * vcb.blockSize);
+	newDirectory = malloc(ROOT_DIR_BLOCKS * vcb.blockSize);
 	if (newDirectory == NULL) {
-		releaseBlocks (newStart);
-		ppRelease (&pp);
+		releaseBlocks(newStart);
+		ppRelease(&pp);
 		return -5;
 	}
+	memset(newDirectory, 0, ROOT_DIR_BLOCKS * vcb.blockSize);
 
-	memset (newDirectory, 0, ROOT_DIR_BLOCKS * vcb.blockSize);
+	now = (int64_t)time(NULL);
 
-	now = (int64_t) time (NULL);
-
-	strcpy (newDirectory[0].name, ".");
+	strcpy(newDirectory[0].name, ".");
 	newDirectory[0].startBlock = newStart;
 	newDirectory[0].size = ROOT_DIR_BLOCKS * vcb.blockSize;
 	newDirectory[0].timeCreated = now;
@@ -263,28 +263,51 @@ int fs_mkdir (const char *pathname, mode_t mode) {
 	newDirectory[0].timeAccessed = now;
 	newDirectory[0].flags = DE_IN_USE | DE_DIRECTORY;
 
-	strcpy (newDirectory[1].name, "..");
+	strcpy(newDirectory[1].name, "..");
 	newDirectory[1].startBlock = pp.parent[0].startBlock;
 	newDirectory[1].size = pp.parent[0].size;
 	newDirectory[1].timeCreated = now;
-	newDirectory[1].timeModified = = now;
+	newDirectory[1].timeModified = now;
 	newDirectory[1].timeAccessed = now;
 	newDirectory[1].flags = DE_IN_USE | DE_DIRECTORY;
 
-	if (LBAwrite(newDirectory, ROOT_DIR_BLOCKS, newStart) != ROOT_DIR_BLOCKS) {
-		free (newDirectory);
-		releaseBlocks(newStart);
-		ppRelease(&pp);
-		return -1;
+	/*
+	* Write follows the FAT chain block-by-block instead of one
+	* multi-block LBAwrite, since allocateBlocks/releaseBlocks do
+	* not guarantee the returned chain is physically contiguous -
+	* only that it is correctly linked. Mirrors how loadDirectory
+	* reads a directory back.
+	*/
+	{
+		uint32_t writeBlock = newStart;
+		int writeFailed = 0;
+		for (int b = 0; b < ROOT_DIR_BLOCKS; b++) {
+			if (LBAwrite((uint8_t *)newDirectory + b * vcb.blockSize,
+					1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < ROOT_DIR_BLOCKS - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+		if (writeFailed) {
+			free(newDirectory);
+			releaseBlocks(newStart);
+			ppRelease(&pp);
+			return -1;
+		}
 	}
+	free(newDirectory);
 
-	free (newDirectory);
-
-	memset (&pp.parent[freeSlot], 0, sizeof (dirEntry_t));
-	strncpy (pp.parent[freeSlot].name, pp.lastElement, sizeof (pp.parent[freeSlot].name) -1);
-
+	memset(&pp.parent[freeSlot], 0, sizeof(dirEntry_t));
+	strncpy(pp.parent[freeSlot].name, pp.lastElement,
+		sizeof(pp.parent[freeSlot].name) - 1);
 	pp.parent[freeSlot].name[sizeof(pp.parent[freeSlot].name) - 1] = '\0';
-    
 	pp.parent[freeSlot].startBlock = newStart;
 	pp.parent[freeSlot].size = ROOT_DIR_BLOCKS * vcb.blockSize;
 	pp.parent[freeSlot].timeCreated = now;
@@ -295,24 +318,44 @@ int fs_mkdir (const char *pathname, mode_t mode) {
 	parentBlockNumber = pp.parent[0].startBlock;
 	parentBlockCount = (pp.parent[0].size + vcb.blockSize - 1) / vcb.blockSize;
 
-	if (LBAwrite(pp.parent, parentBlockCount, parentBlockNumber) != parentBlockCount) {
-		releaseBlocks(newStart);
-		ppRelease(&pp);
-		return -1;
+	/*
+	* Same chain-following write for the parent's table, since the
+	* parent's own blocks are equally not guaranteed contiguous.
+	*/
+	{
+		uint32_t writeBlock = (uint32_t)parentBlockNumber;
+		int writeFailed = 0;
+		for (uint64_t b = 0; b < parentBlockCount; b++) {
+			if (LBAwrite((uint8_t *)pp.parent + b * vcb.blockSize,
+					1, writeBlock) != 1) {
+				writeFailed = 1;
+				break;
+			}
+			if (b < parentBlockCount - 1) {
+				writeBlock = getNextBlock(writeBlock);
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					writeFailed = 1;
+					break;
+				}
+			}
+		}
+		if (writeFailed) {
+			releaseBlocks(newStart);
+			ppRelease(&pp);
+			return -1;
+		}
 	}
 
-	// Update the VCB free space info.
 	vcb.freeChainHead = getFreeChainHead();
 	vcb.freeBlockCount = getFreeBlockCount();
 	if (writeFreeSpace() != 0) {
-        // If this fails, we're in a weird state, but not much we can do here.
 		ppRelease(&pp);
 		return -4;
 	}
 
 	ppRelease(&pp);
-	return 0; // Success!
-
+	return 0;
+}
 
 
 /*
