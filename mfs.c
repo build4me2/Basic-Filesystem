@@ -22,6 +22,8 @@
 #include "fsFreeSpace.h"
 #include <string.h>
 #include <stdlib.h>
+#include "fsDirectory.h"
+#include <time.h>
 
 #define FS_CWD_MAX 4096
 

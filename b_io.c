@@ -1,9 +1,10 @@
 /**************************************************************
 * Class::  CSC-415-0# Fall 2025
-* Name::
-* Student IDs::
-* GitHub-Name::
-* Group-Name::
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
+* 	       Pailano, Nikita Shanker
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
+* GitHub-Name::  build4me2
+* Group-Name::  Meow Meow
 * Project:: Basic File System
 *
 * File:: b_io.c
@@ -24,15 +25,51 @@
 #include "fsPath.h"
 #include "fsFreeSpace.h"
 #include "fsVCB.h"
-
+#include <stdint.h>
 #define MAXFCBS 20
 
 typedef struct b_fcb
 	{
-	/** TODO add al the information you need in the file control block **/
+
 	char * buf;		//holds the open file buffer
 	int index;		//holds the current position in the buffer
 	int buflen;		//holds how many valid bytes are in the buffer
+		/*
+	* The caller's position, kept as a byte offset AND the block
+	* holding it: FAT chains only walk forward, so remembering
+	* the current block makes sequential I/O one chain hop per
+	* block instead of a walk from the head on every call.
+	*/
+	uint64_t filePos;	//byte offset of the next read/write
+	uint32_t currentBlock;	//block containing filePos
+
+	/*
+	* The file's on disk identity. startBlock 0 means no blocks
+	* yet: block 0 is the VCB, impossible for a file, so it is a
+	* collision free sentinel for a created or truncated file
+	* whose first write will allocate. Size is tracked live here
+	* and only written back to the directory at close.
+	*/
+	uint32_t startBlock;	//head of the file's chain, 0 = none yet
+	uint64_t fileSize;	//live size in byte
+	uint64_t allocatedBlocks;	//capacity, so write knows when to grow
+
+	/*
+	* Where this file's directory entry lives, found once at
+	* open. Without it, close could not write the final size and
+	* time back, and a written file would show its old size
+	* after remount.
+	*/
+	uint64_t parentStart;	//start block of the owning directory
+	int entryIndex;		//slot within that drectory
+
+	/*
+	* The open mode lets read refuse a write-only descriptor and
+	* vice versa; dirty is what makes close flush only when the
+	* buffer really holds bytes the disk has not seen.
+	*/
+	int openFlags;		//access mode given to b_open
+	char dirty;		//buffer holds unwritten bytes
 	} b_fcb;
 	
 b_fcb fcbArray[MAXFCBS];
