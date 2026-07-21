@@ -20,6 +20,10 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include "b_io.h"
+#include "fsdirEntry.h"
+#include "fsPath.h"
+#include "fsFreeSpace.h"
+#include "fsVCB.h"
 
 #define MAXFCBS 20
 
