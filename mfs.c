@@ -32,7 +32,7 @@ static char currentWorkingPath[FS_CWD_MAX] = "/";
 static dirEntry_t *rootDirectory = NULL;
 static dirEntry_t *currentDirectory = NULL;
 
-static int initCwdState(void){
+ int initCwdState(void){
 	if (rootDirectory == NULL){
 		rootDirectory = loadDirectory(vcb.rootDirStart);
 
@@ -162,6 +162,13 @@ int fs_stat(const char *path, struct fs_stat *buf) {
 	if (buf == NULL) {
 		return -1;
 	}
+
+	/*
+      	* The shell prints this buffer even when stat fails (ls -l
+      	* ignores the return), so zeroing it first turns that mistake
+      	* into harmless zeros instead of uninitialized stack garbage.
+      	*/
+      	memset(buf, 0, sizeof(struct fs_stat));
 
 	dirEntry_t entry;
 	if (lookupEntry(path, &entry) != 0) {
@@ -477,6 +484,116 @@ int fs_setcwd(char *pathname){
 
 	currentDirectory = newDirectory;
 	setPathStart(rootDirectory, currentDirectory);
+
+	return 0;
+}
+
+/*
+* Opening a directory loads a PRIVATE copy to iterate. Private
+* because the shell stats entries mid-iteration, which runs fresh
+* path walks, if this handle shared the cwd/root caches, closing
+* it would free state those walks still depend on. loadDirectory
+* always returns a fresh buffer, so the handle owns everything it
+* points at and close can free unconditionally. Returns NULL on
+* any failure , the shell tests nothing finer.
+*/
+fdDir *fs_opendir(const char *pathname) {
+	ppInfo_t pp;
+
+	if (parsePath(pathname, &pp) != 0) {
+		return NULL;
+	}
+	if (pp.index == PP_INDEX_NOT_FOUND) {
+		ppRelease(&pp);
+		return NULL;
+	}
+
+	dirEntry_t targetEntry = pp.parent[pp.index];
+	ppRelease(&pp);
+
+	if ((targetEntry.flags & DE_DIRECTORY) == 0) {
+		return NULL;
+	}
+
+	dirEntry_t *dir = loadDirectory(targetEntry.startBlock);
+	if (dir == NULL) {
+		return NULL;
+	}
+
+	fdDir *dirp = malloc(sizeof(fdDir));
+	if (dirp == NULL) {
+		free(dir);
+		return NULL;
+	}
+
+	/*
+	* One reusable result buffer for the whole iteration, per the
+	* readdir contract: what readdir returns is valid only until
+	* the next call, so per-entry allocation would buy nothing and
+	* create a free burden no caller expects.
+	*/
+	dirp->di = malloc(sizeof(struct fs_diriteminfo));
+	if (dirp->di == NULL) {
+		free(dir);
+		free(dirp);
+		return NULL;
+	}
+
+	dirp->d_reclen = sizeof(fdDir);
+	dirp->dirEntryPosition = 0;
+	dirp->directory = dir;
+
+	return dirp;
+}
+
+/*
+* Hands out the next in-use entry. A directory's slot table is
+* sparse , free and deleted slots sit between live ones - so the
+* cursor advances slot by slot while the caller only ever sees
+* occupied entries. NULL means the iteration is over; the shell
+* loops on exactly that.
+*/
+struct fs_diriteminfo *fs_readdir(fdDir *dirp) {
+	if (dirp == NULL || dirp->directory == NULL) {
+		return NULL;
+	}
+
+	/*
+	* Capacity comes from the directory's own "." entry, the same
+	* selfdescription  other module reads - no stored count
+	* to drift out of sync.
+	*/
+	int count = (int)(dirp->directory[0].size / sizeof(dirEntry_t));
+
+	while (dirp->dirEntryPosition < count) {
+		dirEntry_t *entry = &dirp->directory[dirp->dirEntryPosition];
+		dirp->dirEntryPosition++;
+
+		if (entry->flags & DE_IN_USE) {
+			dirp->di->d_reclen = sizeof(struct fs_diriteminfo);
+			dirp->di->fileType = (entry->flags & DE_DIRECTORY)
+				? FT_DIRECTORY : FT_REGFILE;
+			strcpy(dirp->di->d_name, entry->name);
+			return dirp->di;
+		}
+	}
+
+	return NULL;
+}
+
+/*
+* The handle owns its directory copy and result buffer outright
+*  so one close releases all three allocations
+* with no aliasing to worry about.
+*/
+int fs_closedir(fdDir *dirp) {
+	if (dirp == NULL) {
+		return -1;
+	}
+
+	free(dirp->directory);
+	free(dirp->di);
+	free(dirp);
 
 	return 0;
 }
