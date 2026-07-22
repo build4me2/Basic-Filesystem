@@ -123,3 +123,35 @@ dirEntry_t *loadDirectory(uint64_t startBlock) {
     }
     return (dirEntry_t *)buffer;
 }
+
+
+/*
+* Mirror of loadDirectory: writes a directory buffer back along
+* its FAT chain block by block. The chain is walked rather than
+* trusted to be contiguous for the same reason the loader walks
+* it - the links are the only truth about where a directory
+* lives. Length agreement is structural: the writer follows the
+* same chain the loader sized the buffer from.
+*/
+int writeDirectory(dirEntry_t *dir, uint64_t startBlock) {
+    uint8_t *raw = (uint8_t *)dir;
+    uint64_t written = 0;
+    uint32_t block = (uint32_t)startBlock;
+
+    while (block != FAT_EOC) {
+        /*
+        * A link outside the table, or a walk longer than the
+        * volume, means the chain is corrupt; stopping is safer
+        * than spraying blocks into someone else's data.
+        */
+        if (block == FAT_INVALID || written >= vcb.totalBlocks) {
+            return -1;
+        }
+        if (LBAwrite(raw + written * vcb.blockSize, 1, block) != 1) {
+            return -1;
+        }
+        written++;
+        block = getNextBlock(block);
+    }
+    return 0;
+}

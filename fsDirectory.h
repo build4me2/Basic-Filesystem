@@ -38,4 +38,11 @@ uint64_t getRootDirStart(void);
 */
 dirEntry_t *loadDirectory(uint64_t startBlock);
 
+/*
+* Mirror of loadDirectory: writes a directory buffer back along
+* its FAT chain. Every mutator (create, delete, close) flushes
+* through this one writer so fragmented directories stay correct.
+*/
+int writeDirectory(dirEntry_t *dir, uint64_t startBlock);
+
 #endif
