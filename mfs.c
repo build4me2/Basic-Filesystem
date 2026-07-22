@@ -34,6 +34,46 @@ static char currentWorkingPath[FS_CWD_MAX] = "/";
 static dirEntry_t *rootDirectory = NULL;
 static dirEntry_t *currentDirectory = NULL;
 
+/*
+* Directory mutations may travel through a freshly loaded copy
+* while root or the cwd hold their own RAM copies of the same
+* blocks; after any write, a cache describing those blocks must
+* be re-read or every later path walk answers from a directory
+* that no longer exists on disk. Called by mutators with the
+* start block they wrote; at most two loads, and only after
+* actual mutations, so reads stay free.
+*/
+void refreshDirCaches(uint64_t dirStart){
+	if (rootDirectory != NULL
+			&& rootDirectory[0].startBlock == dirStart){
+		dirEntry_t *fresh = loadDirectory(dirStart);
+		if (fresh != NULL){
+			/*
+			* Before the first cd the cwd aliases the root cache;
+			* the alias must follow the replacement or it would
+			* point at freed memory.
+			*/
+			if (currentDirectory == rootDirectory){
+				currentDirectory = fresh;
+			}
+			free(rootDirectory);
+			rootDirectory = fresh;
+		}
+	}
+
+	if (currentDirectory != NULL && currentDirectory != rootDirectory
+			&& currentDirectory[0].startBlock == dirStart){
+		dirEntry_t *fresh = loadDirectory(dirStart);
+		if (fresh != NULL){
+			free(currentDirectory);
+			currentDirectory = fresh;
+		}
+	}
+
+	setPathStart(rootDirectory, currentDirectory);
+}
+
+
  int initCwdState(void){
 	if (rootDirectory == NULL){
 		rootDirectory = loadDirectory(vcb.rootDirStart);

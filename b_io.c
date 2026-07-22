@@ -22,6 +22,16 @@
 #include <fcntl.h>
 #include "b_io.h"
 #include <stdint.h>
+#include <time.h>
+
+#include "fsPath.h"
+#include "fsDirectory.h"
+#include "fsFreeSpace.h"
+#include "fsVCB.h"
+#include "fsLow.h"
+
+//owned by mfs.c: re-reads the root/cwd caches after a directory write
+extern void refreshDirCaches(uint64_t dirStart);
 
 #define MAXFCBS 20
 
@@ -105,15 +115,189 @@ b_io_fd b_open (char * filename, int flags)
 	{
 	b_io_fd returnFd;
 
-	//*** TODO ***:  Modify to save or set any information needed
-	//
-	//
 		
 	if (startup == 0) b_init();  //Initialize our system
 	
-	returnFd = b_getFCB();				// get our own file descriptor
-										// check for error - all used FCB's
+	//returnFd = b_getFCB();				// get our own file descriptor
 	
+	if (filename == NULL)
+		{
+		return (-1);
+		}
+
+	ppInfo_t pp;
+	if (parsePath(filename, &pp) != 0)
+		{
+		return (-1);
+		}
+
+	uint64_t parentStart = pp.parent[0].startBlock;
+	int slot = pp.index;
+	int mutated = 0;
+
+	if (slot == PP_INDEX_NOT_FOUND)
+		{
+		/*
+		* An absent file is only an error when creation was not
+		* requested. Creation writes the entry NOW, not at close:
+		* a crash between open and close then leaves a valid empty
+		* file, never data in a file no directory knows about.
+		*/
+		if ((flags & O_CREAT) == 0)
+			{
+			ppRelease(&pp);
+			return (-1);
+			}
+
+		int count = (int)(pp.parent[0].size / sizeof(dirEntry_t));
+		slot = -1;
+		for (int i = 0; i < count; i++)
+			{
+			if ((pp.parent[i].flags & DE_IN_USE) == 0)
+				{
+				slot = i;
+				break;
+				}
+			}
+		if (slot == -1)
+			{
+			ppRelease(&pp);
+			return (-1);		//parent directory is full
+			}
+
+		/*
+		* A new file owns no blocks until its first write - the 0
+		* sentinel keeps empty files free of blocks they may never
+		* use, and delete already treats 0 as nothing-to-release.
+		*/
+		int64_t now = (int64_t)time(NULL);
+		memset(&pp.parent[slot], 0, sizeof(dirEntry_t));
+		strncpy(pp.parent[slot].name, pp.lastElement, FS_MAX_NAME_LEN);
+		pp.parent[slot].name[FS_MAX_NAME_LEN] = '\0';
+		pp.parent[slot].timeCreated = now;
+		pp.parent[slot].timeModified = now;
+		pp.parent[slot].timeAccessed = now;
+		pp.parent[slot].flags = DE_IN_USE;
+
+		if (writeDirectory(pp.parent, parentStart) != 0)
+			{
+			ppRelease(&pp);
+			return (-1);
+			}
+		mutated = 1;
+		}
+	else
+		{
+		/*
+		* Only files open: read/write on a directory would treat
+		* its entry table as file data and corrupt it.
+		*/
+		if (pp.parent[slot].flags & DE_DIRECTORY)
+			{
+			ppRelease(&pp);
+			return (-1);
+			}
+
+		if ((flags & O_TRUNC) && pp.parent[slot].startBlock != 0)
+			{
+			/*
+			* The chain returns to the free list and the entry
+			* forgets it in the same step, so no state exists
+			* where the entry points at blocks the allocator owns.
+			*/
+			if (releaseBlocks((uint32_t)pp.parent[slot].startBlock) != 0)
+				{
+				ppRelease(&pp);
+				return (-1);
+				}
+			pp.parent[slot].startBlock = 0;
+			pp.parent[slot].size = 0;
+			pp.parent[slot].timeModified = (int64_t)time(NULL);
+
+			if (writeDirectory(pp.parent, parentStart) != 0
+					|| writeFreeSpace() != 0)
+				{
+				ppRelease(&pp);
+				return (-1);
+				}
+			mutated = 1;
+			}
+		}
+
+	dirEntry_t entry = pp.parent[slot];
+	ppRelease(&pp);
+
+	/*
+	* Cache refresh waits until the parse result is released: the
+	* parent may BE the cached root/cwd buffer, and refreshing
+	* frees that buffer - doing it earlier would leave pp pointing
+	* into freed memory and release it a second time.
+	*/
+	if (mutated)
+		{
+		refreshDirCaches(parentStart);
+		}
+
+	returnFd = b_getFCB();		// get our own file descriptor
+	if (returnFd == -1)
+		{
+		return (-1);					// all FCBs in use
+		}
+
+	b_fcb * fcb = &fcbArray[returnFd];
+	fcb->buf = malloc(vcb.blockSize);
+	if (fcb->buf == NULL)
+		{
+		return (-1);
+		}
+
+	fcb->index = 0;
+	fcb->buflen = 0;
+	fcb->startBlock = (uint32_t)entry.startBlock;
+	fcb->fileSize = entry.size;
+
+
+	/*
+	* Capacity is counted from the chain itself rather than stored
+	* anywhere, so open and disk can never disagree about how many
+	* blocks the file really owns.
+	*/
+	fcb->allocatedBlocks = 0;
+	uint32_t block = fcb->startBlock;
+	while (block != 0 && block != FAT_EOC)
+		{
+		if (block == FAT_INVALID)
+			{
+			free(fcb->buf);
+			fcb->buf = NULL;
+			return (-1);				// corrupt chain
+			}
+		fcb->allocatedBlocks++;
+		block = getNextBlock(block);
+		}
+		
+	/*
+	* Append starts at the end, everything else at zero. The block
+	* holding that position is found by hopping the chain once
+	* here so later I/O never re-walks from the head.
+	*/
+	fcb->filePos = (flags & O_APPEND) ? entry.size : 0;
+	fcb->currentBlock = fcb->startBlock;
+	for (uint64_t hop = 0; hop < fcb->filePos / vcb.blockSize; hop++)
+		{
+		uint32_t next = getNextBlock(fcb->currentBlock);
+		if (next == FAT_EOC || next == FAT_INVALID)
+			{
+			break;		// position sits at the chain's very end
+			}
+		fcb->currentBlock = next;
+		}
+
+							// check for error - all used FCB's
+	fcb->openFlags = flags;
+	fcb->dirty = 0;
+	fcb->parentStart = parentStart;
+	fcb->entryIndex = slot;
 	return (returnFd);						// all set
 	}
 
@@ -188,5 +372,69 @@ int b_read (b_io_fd fd, char * buffer, int count)
 // Interface to Close the file	
 int b_close (b_io_fd fd)
 	{
+		if (startup == 0) b_init();
+
+	if ((fd < 0) || (fd >= MAXFCBS))
+		{
+		return (-1);
+		}
+
+	b_fcb * fcb = &fcbArray[fd];
+	if (fcb->buf == NULL)
+		{
+		return (-1);		// not an open file
+		}
+
+	/*
+	* The staging buffer may hold the file's final partial block;
+	* it reaches disk before the entry does, so the size the
+	* directory records is never ahead of the data behind it.
+	*/
+	if (fcb->dirty)
+		{
+		LBAwrite(fcb->buf, 1, fcb->currentBlock);
+		}
+
+	/*
+	* Writable opens settle the directory entry here: size, chain
+	* head and modified time changed only in RAM while the file
+	* was open, and the entry is the only place a remount can
+	* learn them from. Read-only opens changed nothing on disk,
+	* so they skip the writes entirely.
+	*/
+	if ((fcb->openFlags & O_ACCMODE) != O_RDONLY)
+		{
+		dirEntry_t * parent = loadDirectory(fcb->parentStart);
+		if (parent == NULL)
+			{
+			free(fcb->buf);
+			fcb->buf = NULL;
+			return (-1);
+			}
+		parent[fcb->entryIndex].size = fcb->fileSize;
+		parent[fcb->entryIndex].startBlock = fcb->startBlock;
+		parent[fcb->entryIndex].timeModified = (int64_t)time(NULL);
+
+		int failed = (writeDirectory(parent, fcb->parentStart) != 0);
+		free(parent);
+
+		/*
+		* Writes also moved the FAT; the entry and the table
+		* flush in the same close so the two disk structures
+		* always describe the same file.
+		*/
+		if (failed || writeFreeSpace() != 0)
+			{
+			free(fcb->buf);
+			fcb->buf = NULL;
+			return (-1);
+			}
+		refreshDirCaches(fcb->parentStart);
+		}
+
+	free(fcb->buf);
+	fcb->buf = NULL;	// the free marker and the resource are one
+
+	return (0);
 
 	}
