@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include "fsDirectory.h"
 #include <time.h>
+#include <stdio.h>
 
 #define FS_CWD_MAX 4096
 
@@ -396,7 +397,6 @@ int fs_mkdir(const char *pathname, mode_t mode) {
 	return 0;
 }
 
-
 /*
  * Deletes a file from the filesystem. It uses the path parser to locate
  * the file entry within its parent directory. It verifies the 
@@ -455,8 +455,9 @@ int fs_delete(char *path) {
     }
 
     //mark parent directory slot as deleted 
+	memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
    	pp.parent[pp.index].name[0] = (char)0xE5;
-	pp.parent[pp.index].flags &= ~DE_IN_USE;
+	pp.parent[0].timeModified = (int64_t)time(NULL);
 
 	//get parent directory start block from "." entry
 	uint64_t parentBlockNumber = pp.parent[0].startBlock;
@@ -464,24 +465,39 @@ int fs_delete(char *path) {
 	//calculate number of blocks needed for parent directory
     uint64_t directoryBlockCount = (pp.parent[0].size +
 		vcb.blockSize - 1) / vcb.blockSize;
-	
+
 	if (directoryBlockCount == 0) {
 		ppRelease(&pp);
 		return -1;
 	}
 
-    //write the updated parent directory back to disk
-    if (LBAwrite(pp.parent, directoryBlockCount, parentBlockNumber)
-				 != directoryBlockCount) {
+	uint32_t writeBlock = (uint32_t)parentBlockNumber;
 
-  			 ppRelease(&pp);
-  			 return -1; //write failure
+	for (uint64_t i = 0; i < directoryBlockCount; i++) {
+
+		if (LBAwrite((uint8_t *)pp.parent + i * vcb.blockSize,
+		    1, writeBlock) != 1) {
+
+			ppRelease(&pp);
+			return -1;
+
+		}
+
+
+	if (i < directoryBlockCount -1) {
+		writeBlock = getNextBlock(writeBlock);
+
+		if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+			ppRelease(&pp);
+			return -1;
+		}
 	}
+}
 
-	ppRelease(&pp);
-    return 0;
+  ppRelease(&pp);
+  return 0;
+}
 
-    }
 
 /*
  * Removes an empty directory from the filesystem. After resolving the 
@@ -530,14 +546,7 @@ int fs_rmdir(const char *pathname) {
 		return -5; //out of memory 
 	}
 
-	uint64_t dirBlock = targetEntry.startBlock;
-
-	if (dirBlock == FAT_INVALID) {
-		free(blockBuffer);
-		ppRelease(&pp);
-		return -4;
-	}
-
+	uint32_t dirBlock = (uint32_t)targetEntry.startBlock;
 	int entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
 
 	//check for blocks for files other than "." or ".."
@@ -551,82 +560,93 @@ int fs_rmdir(const char *pathname) {
 		}
 
 		for (int i = 0; i < entriesPerBlock; i++) {
-        	//break if uninitialized boundary or empty marker is hit 
-       		if (blockBuffer[i].name[0] == '\0') {
-				dirBlock = FAT_EOC; //end of directory content 
-            	break;
-        	}
 
-        	//verify if slots are occupied other than "." and ".."
-        	if ((uint8_t)blockBuffer[i].name[0] != 0xE5) {
-            	if (strcmp(blockBuffer[i].name, ".") != 0 && 
-					strcmp(blockBuffer[i].name, "..") != 0) {
-					free(blockBuffer);
-					ppRelease(&pp);
-               		return -3; //directory is not empty 
-            	}
-        	}
+			dirEntry_t *entry = &blockBuffer[i];
+
+			if (!(entry->flags & DE_IN_USE)) {
+				continue;
+			}
+
+			if (strcmp(entry->name, ".") == 0) {
+				continue;
+			}
+
+			if (strcmp(entry->name, "..") == 0) {
+				continue;
+			}
+
+			free(blockBuffer);
+			ppRelease(&pp);
+			return -3;
 		}
 
-		if (dirBlock != FAT_EOC) {
-			dirBlock = getNextBlock(dirBlock);
+		dirBlock = getNextBlock(dirBlock);
 
-			if (dirBlock == FAT_INVALID) {
-				free(blockBuffer);
+		if(dirBlock == FAT_INVALID) {
+			free(blockBuffer);
+			ppRelease(&pp);
+			return -4;
+		}
+	}
+		free(blockBuffer);
+        
+		if (targetEntry.startBlock != 0 && targetEntry.startBlock != FAT_EOC
+			&&targetEntry.startBlock != FAT_INVALID) {
+				if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
+					ppRelease(&pp);
+					return -4;
+				}
+
+				vcb.freeChainHead = getFreeChainHead();
+				vcb.freeBlockCount = getFreeBlockCount();
+
+				if (writeFreeSpace() != 0) {
+					ppRelease(&pp);
+					return -4;
+				}
+ 			}
+        	
+			memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
+			pp.parent[pp.index].name[0] = (char)0xE5;
+
+			pp.parent[0].timeModified = (int64_t)time(NULL);
+
+			uint64_t parentBlockNumber = pp.parent[0].startBlock;
+			uint64_t directoryBlockCount = (pp.parent[0].size + vcb.blockSize -1)
+			/ vcb.blockSize;
+
+			uint32_t writeBlock = (uint32_t)parentBlockNumber;
+
+			if (directoryBlockCount == 0) {
 				ppRelease(&pp);
-				return -4;
+				return -1;
+			}
+
+			printf("Deleting %s at parent index %d\n", pathname, pp.index);
+
+			printf("Writing parent directory starting block %u, blocks %lu\n"
+				,writeBlock, directoryBlockCount);
+
+			for (uint64_t i = 0; i < directoryBlockCount; i++) {
+				if (LBAwrite((uint8_t *)pp.parent + i *vcb.blockSize,
+					1, writeBlock) != 1) {
+						ppRelease(&pp);
+						return -1;
+					}
+
+			if (i < directoryBlockCount -1) {
+				writeBlock = getNextBlock(writeBlock);
+
+				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+					ppRelease(&pp);
+					return -1;
+				}
+
 			}
 		}
-	}
 
-	free(blockBuffer);
-
-	//free directory's data blocks 
-	if(targetEntry.startBlock !=0 && targetEntry.startBlock != FAT_EOC
-	   && targetEntry.startBlock != FAT_INVALID) {
-		if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
-			ppRelease(&pp);
-			return -4;
-		}
-
-		vcb.freeChainHead = getFreeChainHead();
-		vcb.freeBlockCount = getFreeBlockCount();
-
-		if (writeFreeSpace() != 0) {
-			ppRelease(&pp);
-			return -4;
-		}
-
-	}
-
-    //mark parent directory slot as deleted 
-    pp.parent[pp.index].name[0] = (char)0xE5;
-	pp.parent[pp.index].flags &= ~DE_IN_USE;
-   
-    //get parent directory start block from "." entry
-    uint64_t parentBlockNumber = pp.parent[0].startBlock;
-
-    //calculate number of blocks needed
-    uint64_t directoryBlockCount = (pp.parent[0].size +
-		vcb.blockSize - 1) / vcb.blockSize;
-
-	if (directoryBlockCount == 0) {
-		ppRelease(&pp);
-		return -1;
-	}
-   
-    //flush the updated parent directory back to disk
-    if (LBAwrite(pp.parent, directoryBlockCount, parentBlockNumber)
-				 != directoryBlockCount) {
-
-  			 ppRelease(&pp);
-  			 return -1; //write failure
-	}
-
-
-   ppRelease(&pp);
-   return 0;
-
+	ppRelease(&pp);
+	return 0;
 }
 
 /*
