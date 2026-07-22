@@ -436,7 +436,7 @@ int fs_delete(char *path) {
 		return -2; //target is a directory and not a file
 	}
 
-	//release file data blocks
+	//release the file's FAT block chain
     if(targetEntry.startBlock !=0 && targetEntry.startBlock != FAT_EOC
 			&& targetEntry.startBlock != FAT_INVALID) {
 
@@ -549,7 +549,8 @@ int fs_rmdir(const char *pathname) {
 	uint32_t dirBlock = (uint32_t)targetEntry.startBlock;
 	int entriesPerBlock = vcb.blockSize / sizeof(dirEntry_t);
 
-	//check for blocks for files other than "." or ".."
+	//scan every directory entry, ignore "." and ".."
+	//if any other entry is in use, the directory is not empty
     while (dirBlock != 0 && dirBlock != FAT_EOC && dirBlock != FAT_INVALID) {
 
 		//read a data block from disk into block buffer
@@ -588,62 +589,59 @@ int fs_rmdir(const char *pathname) {
 			return -4;
 		}
 	}
-		free(blockBuffer);
+
+	free(blockBuffer);
         
-		if (targetEntry.startBlock != 0 && targetEntry.startBlock != FAT_EOC
-			&&targetEntry.startBlock != FAT_INVALID) {
-				if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
+	if (targetEntry.startBlock != 0 && targetEntry.startBlock != FAT_EOC
+		&&targetEntry.startBlock != FAT_INVALID) {
+			if (releaseBlocks((uint32_t)targetEntry.startBlock) != 0) {
 					ppRelease(&pp);
 					return -4;
-				}
+			}
 
-				vcb.freeChainHead = getFreeChainHead();
-				vcb.freeBlockCount = getFreeBlockCount();
+			vcb.freeChainHead = getFreeChainHead();
+			vcb.freeBlockCount = getFreeBlockCount();
 
-				if (writeFreeSpace() != 0) {
-					ppRelease(&pp);
-					return -4;
-				}
+			if (writeFreeSpace() != 0) {
+				ppRelease(&pp);
+				return -4;
+			}
  			}
         	
-			memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
-			pp.parent[pp.index].name[0] = (char)0xE5;
+	memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
+	pp.parent[pp.index].name[0] = (char)0xE5;
 
-			pp.parent[0].timeModified = (int64_t)time(NULL);
+	pp.parent[0].timeModified = (int64_t)time(NULL);
 
-			uint64_t parentBlockNumber = pp.parent[0].startBlock;
-			uint64_t directoryBlockCount = (pp.parent[0].size + vcb.blockSize -1)
-			/ vcb.blockSize;
+	uint64_t parentBlockNumber = pp.parent[0].startBlock;
+	uint64_t directoryBlockCount = (pp.parent[0].size + vcb.blockSize -1)
+	/ vcb.blockSize;
 
-			uint32_t writeBlock = (uint32_t)parentBlockNumber;
+	uint32_t writeBlock = (uint32_t)parentBlockNumber;
 
-			if (directoryBlockCount == 0) {
-				ppRelease(&pp);
-				return -1;
-			}
+	if (directoryBlockCount == 0) {
+		ppRelease(&pp);
+		return -1;
+	}
 
-			printf("Deleting %s at parent index %d\n", pathname, pp.index);
 
-			printf("Writing parent directory starting block %u, blocks %lu\n"
-				,writeBlock, directoryBlockCount);
-
-			for (uint64_t i = 0; i < directoryBlockCount; i++) {
-				if (LBAwrite((uint8_t *)pp.parent + i *vcb.blockSize,
-					1, writeBlock) != 1) {
-						ppRelease(&pp);
-						return -1;
-					}
-
-			if (i < directoryBlockCount -1) {
-				writeBlock = getNextBlock(writeBlock);
-
-				if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+	for (uint64_t i = 0; i < directoryBlockCount; i++) {
+		if (LBAwrite((uint8_t *)pp.parent + i *vcb.blockSize,
+			1, writeBlock) != 1) {
 					ppRelease(&pp);
 					return -1;
-				}
-
-			}
 		}
+
+		if (i < directoryBlockCount -1) {
+			writeBlock = getNextBlock(writeBlock);
+
+		if (writeBlock == FAT_INVALID || writeBlock == FAT_EOC) {
+			ppRelease(&pp);
+			return -1;
+		}
+
+		}
+	}
 
 	ppRelease(&pp);
 	return 0;
