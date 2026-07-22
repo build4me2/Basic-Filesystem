@@ -63,6 +63,7 @@ typedef struct
 // Key directory functions
 int fs_mkdir(const char *pathname, mode_t mode);
 int fs_rmdir(const char *pathname);
+int fs_rename(const char *oldPath, const char *newPath);
 
 // Directory iteration functions
 fdDir * fs_opendir(const char *pathname);

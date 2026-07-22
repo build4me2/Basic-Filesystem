@@ -1,5 +1,3 @@
-/**************************************************************
-* Class::  CSC-415-0# Fall 2025
 * Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
 * 	       Pailano, Nikita Shanker
 * Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
@@ -21,6 +19,10 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include "b_io.h"
+#include "fsdirEntry.h"
+#include "fsPath.h"
+#include "fsFreeSpace.h"
+#include "fsVCB.h"
 #include <stdint.h>
 #include <time.h>
 
@@ -305,18 +307,60 @@ b_io_fd b_open (char * filename, int flags)
 // Interface to seek function	
 int b_seek (b_io_fd fd, off_t offset, int whence)
 	{
+	uint64_t newOffset;
+	uint64_t blocksIn;
+	uint32_t block;
+
 	if (startup == 0) b_init();  //Initialize our system
 
 	// check that fd is between 0 and (MAXFCBS-1)
-	if ((fd < 0) || (fd >= MAXFCBS))
+	if ((fd < 0) || (fd >= MAXFCBS) || (fcbArray[fd].buf == NULL))
 		{
 		return (-1); 					//invalid file descriptor
 		}
-		
-		
-	return (0); //Change this
+
+	switch (whence) {
+		case SEEK_SET:
+			if (offset < 0) return -1;
+			newOffset = (uint64_t)offset;
+			break;
+		case SEEK_CUR:
+			if (offset < 0 && (uint64_t)(-offset) > fcbArray[fd].filePos) return -1;
+			newOffset = fcbArray[fd].filePos + offset;
+			break;
+		case SEEK_END:
+			if (offset < 0 && (uint64_t)(-offset) > fcbArray[fd].fileSize) return -1;
+			newOffset = fcbArray[fd].fileSize + offset;
+			break;
+		default:
+			return -1;
 	}
 
+	if (newOffset > fcbArray[fd].fileSize) {
+		return -1; // no seeking past EOF in this design
+	}
+
+	fcbArray[fd].filePos = newOffset;
+
+	if (fcbArray[fd].startBlock == 0) {
+		fcbArray[fd].currentBlock = 0; // empty file, nothing to walk
+	} else {
+		blocksIn = newOffset / vcb.blockSize;
+		block = fcbArray[fd].startBlock;
+		for (uint64_t i = 0; i < blocksIn; i++) {
+			block = getNextBlock(block);
+			if (block == FAT_INVALID || block == FAT_EOC) {
+				return -1; // offset beyond what the chain covers
+			}
+		}
+		fcbArray[fd].currentBlock = block;
+	}
+
+	fcbArray[fd].buflen = 0; // force re-read of buffer on next b_read
+	fcbArray[fd].index = 0;
+
+	return 0;
+	}
 
 
 // Interface to write function	
