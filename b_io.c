@@ -366,19 +366,154 @@ int b_seek (b_io_fd fd, off_t offset, int whence)
 
 
 // Interface to write function	
-int b_write (b_io_fd fd, char * buffer, int count)
+int b_write(b_io_fd fd, char *buffer, int count)
+{
+	if (startup == 0)
 	{
-	if (startup == 0) b_init();  //Initialize our system
-
-	// check that fd is between 0 and (MAXFCBS-1)
-	if ((fd < 0) || (fd >= MAXFCBS))
-		{
-		return (-1); 					//invalid file descriptor
-		}
-		
-		
-	return (0); //Change this
+		b_init();
 	}
+
+	if ((fd < 0) || (fd >= MAXFCBS) || fcbArray[fd].buf == NULL)
+	{
+		return -1;
+	}
+
+	if (buffer == NULL || count < 0)
+	{
+		return -1;
+	}
+
+	if (count == 0)
+	{
+		return 0;
+	}
+
+	if ((fcbArray[fd].openFlags & O_ACCMODE) == O_RDONLY)
+	{
+		return -1;
+	}
+
+	b_fcb *fcb = &fcbArray[fd];
+	int blockSize = (int)vcb.blockSize;
+	int bytesWritten = 0;
+
+	while (bytesWritten < count)
+	{
+		if (fcb->startBlock == 0)
+		{
+			uint32_t newBlock = allocateBlocks(1);
+
+			if (newBlock == FAT_INVALID)
+			{
+				return -1;
+			}
+
+			fcb->startBlock = newBlock;
+			fcb->currentBlock = newBlock;
+			fcb->allocatedBlocks = 1;
+			fcb->index = 0;
+			fcb->buflen = 0;
+		}
+
+		if ((fcb->filePos / vcb.blockSize) >= fcb->allocatedBlocks)
+		{
+			uint32_t newBlock = extendChain(fcb->startBlock, 1);
+
+			if (newBlock == FAT_INVALID)
+			{
+				return -1;
+			}
+
+			fcb->currentBlock = newBlock;
+			fcb->allocatedBlocks++;
+			fcb->index = 0;
+			fcb->buflen = 0;
+		}
+
+		int blockOffset = (int)(fcb->filePos % vcb.blockSize);
+
+		if (fcb->buflen == 0)
+		{
+			if (blockOffset != 0 || fcb->filePos < fcb->fileSize)
+			{
+				if (LBAread(fcb->buf, 1, fcb->currentBlock) != 1)
+				{
+					return -1;
+				}
+			} else {
+				memset(fcb->buf, 0, blockSize);
+			}
+
+			fcb->index = blockOffset;
+			fcb->buflen = blockSize;
+		}
+
+		int bytesToCopy = (blockSize - blockOffset);
+
+		if (bytesToCopy > count - bytesWritten)
+		{
+			bytesToCopy = count - bytesWritten;
+		}
+
+		memcpy(fcb->buf + blockOffset, buffer + bytesWritten, bytesToCopy);
+
+		fcb->dirty = 1;
+		fcb->index = blockOffset + bytesToCopy;
+		fcb->filePos += bytesToCopy;
+		bytesWritten += bytesToCopy;
+
+		if (fcb->filePos > fcb->fileSize)
+		{
+			fcb->fileSize = fcb->filePos;
+		}
+
+		if (fcb->index == blockSize)
+		{
+			if (LBAwrite(fcb->buf, 1, fcb->currentBlock) != 1)
+			{
+				return -1;
+			}
+
+			fcb->dirty = 0;
+			fcb->index = 0;
+			fcb->buflen = 0;
+
+			if (bytesWritten < count)
+			{
+				if ((fcb->filePos / vcb.blockSize) >= fcb->allocatedBlocks)
+				{
+					uint32_t newBlock = extendChain(fcb->startBlock, 1);
+
+					if (newBlock == FAT_INVALID)
+					{
+						return -1;
+					}
+
+					fcb->currentBlock = newBlock;
+					fcb->allocatedBlocks++;
+				} else {
+					uint32_t nextBlock = getNextBlock(fcb->currentBlock);
+
+					if (nextBlock == FAT_INVALID || nextBlock == FAT_EOC)
+					{
+						return -1;
+					}
+
+					fcb->currentBlock = nextBlock;
+				}
+			} else if (fcb->filePos < fcb->fileSize) {
+				uint32_t nextBlock = getNextBlock(fcb->currentBlock);
+
+				if (nextBlock != FAT_INVALID && nextBlock != FAT_EOC)
+				{
+					fcb->currentBlock = nextBlock;
+				}
+			}
+		}
+	}
+
+	return bytesWritten;
+}
 
 
 
@@ -402,18 +537,112 @@ int b_write (b_io_fd fd, char * buffer, int count)
 //  | Part1       |  Part 2                                        | Part3  |
 //  +-------------+------------------------------------------------+--------+
 int b_read (b_io_fd fd, char * buffer, int count)
+{
+	if (startup == 0)
 	{
-
-	if (startup == 0) b_init();  //Initialize our system
-
-	// check that fd is between 0 and (MAXFCBS-1)
-	if ((fd < 0) || (fd >= MAXFCBS))
-		{
-		return (-1); 					//invalid file descriptor
-		}
-		
-	return (0);	//Change this
+		b_init();
 	}
+
+	if ((fd < 0) || (fd >= MAXFCBS) || fcbArray[fd].buf == NULL)
+	{
+		return -1;
+	}
+
+	if (buffer == NULL || count < 0)
+	{
+		return -1;
+	}
+
+	if (count == 0)
+	{
+		return 0;
+	}
+
+	if ((fcbArray[fd].openFlags & O_ACCMODE) == O_WRONLY)
+	{
+		return -1;
+	}
+
+	b_fcb *fcb = &fcbArray[fd];
+
+	if (fcb->filePos >= fcb->fileSize)
+	{
+		return 0;
+	}
+
+	int blockSize = (int)vcb.blockSize;
+	int bytesRead = 0;
+	int bytesLeft = count;
+	uint64_t bytesLeftInFile = fcb->fileSize - fcb->filePos;
+
+	if ((uint64_t)bytesLeft > bytesLeftInFile)
+	{
+		bytesLeft = (int)bytesLeftInFile;
+	}
+
+	while (bytesRead < bytesLeft)
+	{
+		if (fcb->currentBlock == 0 || fcb->currentBlock == FAT_INVALID ||
+			fcb->currentBlock == FAT_EOC)
+		{
+				return bytesRead;
+		}
+
+		if (fcb->buflen == 0 || fcb->index >= fcb->buflen)
+		{
+			int blockOffset = (int)(fcb->filePos % vcb.blockSize);
+
+			if (LBAread(fcb->buf, 1, fcb->currentBlock) != 1)
+			{
+				return -1;
+			}
+
+			int validBytes = (blockSize - blockOffset);
+
+			if ((uint64_t)validBytes > bytesLeftInFile)
+			{
+				validBytes = (int)bytesLeftInFile;
+			}
+
+			fcb->index = blockOffset;
+			fcb->buflen = (blockOffset + validBytes);
+		}
+
+		int bytesToCopy = (fcb->buflen - fcb->index);
+
+		if (bytesToCopy > bytesLeft - bytesRead)
+		{
+			bytesToCopy = (bytesLeft - bytesRead);
+		}
+
+		memcpy(buffer + bytesRead, fcb->buf + fcb->index, bytesToCopy);
+
+		fcb->index += bytesToCopy;
+		fcb->filePos += bytesToCopy;
+		bytesRead += bytesToCopy;
+		bytesLeftInFile -= bytesToCopy;
+
+		if (fcb->index >= fcb->buflen)
+		{
+			fcb->index = 0;
+			fcb->buflen = 0;
+
+			if (fcb->filePos < fcb->fileSize)
+			{
+				uint32_t nextBlock = getNextBlock(fcb->currentBlock);
+
+				if (nextBlock == FAT_INVALID || nextBlock == FAT_EOC)
+				{
+					return bytesRead;
+				}
+
+				fcb->currentBlock = nextBlock;
+			}
+		}
+	}
+
+	return bytesRead;
+}
 	
 // Interface to Close the file	
 int b_close (b_io_fd fd)
