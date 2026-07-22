@@ -1,3 +1,5 @@
+/**************************************************************
+* Class::  CSC-415-01 Summer 2026
 * Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
 * 	       Pailano, Nikita Shanker
 * Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
