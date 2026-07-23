@@ -109,56 +109,61 @@ int initCwdState(void){
 }
 
 static int saveCwdPath(char *pathname){
-	if (strcmp(pathname, ".") == 0){
-		return 0;
+	char combined[FS_CWD_MAX * 2];
+
+      	if (pathname[0] == '/'){
+             	 if (strlen(pathname) >= sizeof(combined)){
+                     	 return -1;
+              	}
+              	strcpy(combined, pathname);
+      	} else {
+              	if (strlen(currentWorkingPath) + strlen(pathname) + 2
+                              >= sizeof(combined)){
+                     	 return -1;
+              	}
+              	strcpy(combined, currentWorkingPath);
+              	strcat(combined, "/");
+              	strcat(combined, pathname);
+      	}
+
+      	char *stack[FS_CWD_MAX / 2];
+      	int depth = 0;
+      	char *savePtr = NULL;
+      	char *token = strtok_r(combined, "/", &savePtr);
+      	while (token != NULL){
+              	if (strcmp(token, ".") == 0){
+                      //the path does not move
+              	} else if (strcmp(token, "..") == 0){
+                      //root's parent is root, so popping stops at the top
+                      	if (depth > 0){
+                              	depth--;
+                      	}
+              	} else {
+                     	 stack[depth++] = token;
+             	}
+              	token = strtok_r(NULL, "/", &savePtr);
 	}
 
-	if (strcmp(pathname, "/") == 0){
-		strcpy(currentWorkingPath, "/");
-		return 0;
-	}
+      	char rebuilt[FS_CWD_MAX];
+      	size_t used = 0;
+      	rebuilt[0] = '\0';
+      	for (int i = 0; i < depth; i++){
+              	size_t need = strlen(stack[i]) + 1;
+              	if (used + need + 1 >= sizeof(rebuilt)){
+                      	return -1;
+              	}
+              	rebuilt[used++] = '/';
+              	strcpy(&rebuilt[used], stack[i]);
+              	used += strlen(stack[i]);
+      	}
+      	if (depth == 0){
+              	strcpy(rebuilt, "/");
+      	}
 
-	if (strcmp(pathname, "..") == 0){
-		if (strcmp(currentWorkingPath, "/") != 0){
-			char *lastSlash = strrchr(currentWorkingPath, '/');
-
-			if (lastSlash == currentWorkingPath){
-				currentWorkingPath[1] = '\0';
-			} else if (lastSlash != NULL) {
-				*lastSlash = '\0';
-			}
-		}
-		return 0;
-	}
-
-	if (pathname[0] == '/'){
-		if (strlen(pathname) >= FS_CWD_MAX){
-			return -1;
-		}
-
-		strcpy (currentWorkingPath, pathname);
-		return 0;
-	}
-
-	if (strcmp(currentWorkingPath, "/") == 0){
-		if ((strlen(pathname) + 2) > FS_CWD_MAX){
-			return -1;
-		}
-
-		strcpy(currentWorkingPath, "/");
-		strcat(currentWorkingPath, pathname);
-		return 0;
-	}
-
-	if ((strlen(currentWorkingPath) + strlen(pathname) + 2) > FS_CWD_MAX){
-		return -1;
-	}
-
-	strcat(currentWorkingPath, "/");
-	strcat(currentWorkingPath, pathname);
-
-	return 0;
+      	strcpy(currentWorkingPath, rebuilt);
+      	return 0;
 }
+
 /*
 * The single lookup under every path query: resolve, then copy
 * the found entry OUT of the parent buffer. A copy insteadof  a
