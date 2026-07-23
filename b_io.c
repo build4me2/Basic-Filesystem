@@ -321,6 +321,19 @@ int b_seek (b_io_fd fd, off_t offset, int whence)
 		return (-1); 					//invalid file descriptor
 		}
 
+	/*
+      	* A dirty buffer holds bytes the disk has not seen. It must
+      	* flush BEFORE the position moves - after the re-walk below,
+      	* currentBlock names the seek target and the staged bytes
+      	* would land in the wrong block, silently corrupting a
+      	* write-seek-write sequence.
+      	*/
+      	if (fcbArray[fd].dirty)
+		{
+              	LBAwrite(fcbArray[fd].buf, 1, fcbArray[fd].currentBlock);
+              	fcbArray[fd].dirty = 0;
+              	}
+
 	switch (whence) {
 		case SEEK_SET:
 			if (offset < 0) return -1;

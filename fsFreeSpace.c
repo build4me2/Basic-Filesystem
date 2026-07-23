@@ -177,8 +177,13 @@ int loadFreeSpace (uint64_t fatStart, uint64_t fatBlocks) {
 	fatStartBlock = fatStart;
 	fatBlockCount = fatBlocks;
 
-	//Total blocks from total bytes read
-	totalBlockCount = (fatBlocks * volumeBlockSize) / sizeof(uint32_t);
+	/*
+	* The table's last block is padding past the real entry count,
+      	* so deriving the total from table bytes inflates it and
+      	* weakens every bounds check in this module. The VCB records
+      	* the honest total and was validated before this call.
+      	*/
+      	totalBlockCount = vcb.totalBlocks;
 
 
     return 0;

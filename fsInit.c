@@ -31,6 +31,9 @@
 //owned by mfs.c: loads root and seeds the cwd and path caches
 extern int initCwdState(void);
 
+//owned by mfs.c: returns the caches at shutdown
+extern void releaseCwdState(void);
+
 /* initFileSystem: 
 *	vcbStatus determines if mounting to existing 
 *	volume or else builds a new Milestone1 volume
@@ -101,6 +104,10 @@ int initFileSystem (uint64_t numberOfBlocks, uint64_t blockSize){
 void exitFileSystem (){
 	writeFreeSpace();
 	closeFreeSpace();
+
+	//caches are returned after the final flush so nothing the
+      	//flush path might read has been freed under it
+      	releaseCwdState();
 
 	printf ("System exiting\n");
 }
