@@ -71,6 +71,24 @@ void refreshDirCaches(uint64_t dirStart){
 	setPathStart(rootDirectory, currentDirectory);
 }
 
+/*
+* the caches live for the whole
+* session, so this is the one place they are returned, without
+* it every exit leaks two directories and valgrind can never show
+* a clean run.
+*/
+void releaseCwdState(void){
+	if (currentDirectory != NULL && currentDirectory != rootDirectory){
+		free(currentDirectory);
+	}
+	currentDirectory = NULL;
+	if (rootDirectory != NULL){
+		free(rootDirectory);
+		rootDirectory = NULL;
+	}
+	setPathStart(NULL, NULL);
+	strcpy(currentWorkingPath, "/");
+}
 
 int initCwdState(void){
 	if (rootDirectory == NULL){
@@ -277,6 +295,7 @@ int fs_mkdir(const char *pathname, mode_t mode) {
 	if (freeSlot == -1) {
 		ppRelease(&pp);
 		return -3;
+
 	}
 
 	newStart = allocateBlocks(ROOT_DIR_BLOCKS);
@@ -297,7 +316,8 @@ int fs_mkdir(const char *pathname, mode_t mode) {
 
 	strcpy(newDirectory[0].name, ".");
 	newDirectory[0].startBlock = newStart;
-	newDirectory[0].size = ROOT_DIR_BLOCKS * vcb.blockSize;
+
+	newDirectory[0].size = ROOT_DIR_ENTRIES * sizeof(dirEntry_t);
 	newDirectory[0].timeCreated = now;
 	newDirectory[0].timeModified = now;
 	newDirectory[0].timeAccessed = now;
@@ -349,7 +369,7 @@ int fs_mkdir(const char *pathname, mode_t mode) {
 		sizeof(pp.parent[freeSlot].name) - 1);
 	pp.parent[freeSlot].name[sizeof(pp.parent[freeSlot].name) - 1] = '\0';
 	pp.parent[freeSlot].startBlock = newStart;
-	pp.parent[freeSlot].size = ROOT_DIR_BLOCKS * vcb.blockSize;
+	pp.parent[freeSlot].size = ROOT_DIR_ENTRIES * sizeof(dirEntry_t);
 	pp.parent[freeSlot].timeCreated = now;
 	pp.parent[freeSlot].timeModified = now;
 	pp.parent[freeSlot].timeAccessed = now;
@@ -394,6 +414,7 @@ int fs_mkdir(const char *pathname, mode_t mode) {
 	}
 
 	ppRelease(&pp);
+	refreshDirCaches(parentBlockNumber);
 	return 0;
 }
 
@@ -402,8 +423,8 @@ int fs_mkdir(const char *pathname, mode_t mode) {
  * the file entry within its parent directory. It verifies the 
  * target path is an existing file. If valid, the FAT block allocation
  * chain is recycled and attached back to the free space list, places a 
- * deletion marker (0xE5) in the parent directory entry, and writes the parent
- *  directory back to the storage layer.
+ * zeroes the parent directory entry - the free-slot convention
+ * and writes the parent  back to the storage layer.
  * Returns 0 if successful, -1 if the path is invalid or a disk write fails,
  * -2 if the target is a directory and not a file, and -4 if free space
  *  management breaks
@@ -427,6 +448,16 @@ int fs_delete(char *path) {
         return -1; //target file does not exist 
     }
 
+	/*
+      	* Deleting through a dot entry would release blocks while the
+      	* real parent still lists the target - a dangling entry
+      	* pointing at freed space.
+      	*/
+      	if (strcmp(pp.lastElement, ".") == 0
+                      	|| strcmp(pp.lastElement, "..") == 0) {
+              	ppRelease(&pp);
+		return -2;
+   	}
 	//get the copy of target directory entry from the parent array 
 	dirEntry_t targetEntry = pp.parent[pp.index];
 
@@ -456,7 +487,6 @@ int fs_delete(char *path) {
 
     //mark parent directory slot as deleted 
 	memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
-   	pp.parent[pp.index].name[0] = (char)0xE5;
 	pp.parent[0].timeModified = (int64_t)time(NULL);
 
 	//get parent directory start block from "." entry
@@ -495,6 +525,7 @@ int fs_delete(char *path) {
 }
 
   ppRelease(&pp);
+  refreshDirCaches(parentBlockNumber);
   return 0;
 }
 
@@ -503,9 +534,7 @@ int fs_delete(char *path) {
  * Removes an empty directory from the filesystem. After resolving the 
  * path, it verifies that the target path is a directory and checks if
  * it is empty. If empty, the function releases its FAT allocation chain
- * and writes with writeFreeSpace(), marks the parent folder entry
- * with the deletion token (0xE5), and writes the updated parent directory to
- * storage 
+ * by zeroing its slot - the free-slot convention  and writes storage 
  * Returns 0 if successful, -1 if the path is invalid or disk write fails,
  * -2 if target is a file and not a directory, -3 if the directory is not empty,
  *  -4 if releasing allocation chain failure, and -5 if out of memory 
@@ -528,6 +557,12 @@ int fs_rmdir(const char *pathname) {
     if (pp.index == PP_INDEX_NOT_FOUND) {
 		ppRelease(&pp);
         return -1; 
+    }
+
+   if (strcmp(pp.lastElement, ".") == 0
+                  || strcmp(pp.lastElement, "..") == 0) {
+		ppRelease(&pp);
+               	return -2;
     }
 
     dirEntry_t targetEntry = pp.parent[pp.index];
@@ -609,8 +644,6 @@ int fs_rmdir(const char *pathname) {
  			}
         	
 	memset(&pp.parent[pp.index], 0, sizeof(dirEntry_t));
-	pp.parent[pp.index].name[0] = (char)0xE5;
-
 	pp.parent[0].timeModified = (int64_t)time(NULL);
 
 	uint64_t parentBlockNumber = pp.parent[0].startBlock;
@@ -644,6 +677,7 @@ int fs_rmdir(const char *pathname) {
 	}
 
 	ppRelease(&pp);
+	refreshDirCaches(parentBlockNumber);
 	return 0;
 }
 
@@ -686,10 +720,99 @@ int fs_rename(const char *oldPath, const char *newPath) {
 		ppRelease(&oldPP);
 		return -1;
 	}
+
+		/*
+	* An existing destination is only an error when it is not a
+	* directory. An existing DIRECTORY as destination means "move
+	* inside, keep the name" - the mv semantic every shell user
+	* expects (mv file dir -> dir/file).
+	*/
 	if (newPP.index != PP_INDEX_NOT_FOUND) {
+		dirEntry_t destEntry = newPP.parent[newPP.index];
+		if ((destEntry.flags & DE_DIRECTORY) == 0) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -3; // destination file already exists
+		}
+
+		//moving a directory into itself would orphan the subtree
+		if ((movedEntry.flags & DE_DIRECTORY)
+				&& movedEntry.startBlock == destEntry.startBlock) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1;
+		}
+
+		uint64_t destStart = destEntry.startBlock;
+		uint64_t fromStart = oldPP.parent[0].startBlock;
+
+		dirEntry_t *destDir = loadDirectory(destStart);
+		if (destDir == NULL) {
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -1;
+		}
+
+		int slots = (int)(destDir[0].size / sizeof(dirEntry_t));
+		int inSlot = -1;
+		for (int i = 0; i < slots; i++) {
+			if ((destDir[i].flags & DE_IN_USE)
+					&& strcmp(destDir[i].name, movedEntry.name) == 0) {
+				free(destDir);
+				ppRelease(&oldPP);
+				ppRelease(&newPP);
+				return -3; //that name already lives in the destination
+			}
+			if (inSlot == -1 && (destDir[i].flags & DE_IN_USE) == 0) {
+				inSlot = i;
+			}
+		}
+		if (inSlot == -1) {
+			free(destDir);
+			ppRelease(&oldPP);
+			ppRelease(&newPP);
+			return -4; //destination directory full
+		}
+
+		//the entry travels whole - same name, same chain, no data moves
+		destDir[inSlot] = movedEntry;
+		destDir[inSlot].timeModified = now;
+
+		//a moved directory's own ".." must follow it to the new home
+		int failed = 0;
+		if (movedEntry.flags & DE_DIRECTORY) {
+			dirEntry_t *movedDir = loadDirectory(movedEntry.startBlock);
+			if (movedDir == NULL) {
+				failed = 1;
+			} else {
+				movedDir[1].startBlock = destStart;
+				movedDir[1].size = destDir[0].size;
+				movedDir[1].timeModified = now;
+				failed = (writeDirectory(movedDir,
+					movedEntry.startBlock) != 0);
+				free(movedDir);
+			}
+		}
+
+		if (!failed) {
+			failed = (writeDirectory(destDir, destStart) != 0);
+		}
+		free(destDir);
+
+		if (!failed) {
+			//all-zero is the one free-slot convention
+			memset(&oldPP.parent[oldPP.index], 0, sizeof(dirEntry_t));
+			failed = (writeDirectory(oldPP.parent, fromStart) != 0);
+		}
+
 		ppRelease(&oldPP);
 		ppRelease(&newPP);
-		return -3; // destination name already exists
+		if (failed) {
+			return -1;
+		}
+		refreshDirCaches(fromStart);
+		refreshDirCaches(destStart);
+		return 0;
 	}
 
 	/*
@@ -788,12 +911,15 @@ int fs_rename(const char *oldPath, const char *newPath) {
 				}
 			}
 		}
-		free(movedDir);
+
+		uint64_t renamedStart = oldPP.parent[0].startBlock;
+		ppRelease(&oldPP);
+               	ppRelease(&newPP);
 		if (writeFailed) {
-			ppRelease(&oldPP);
-			ppRelease(&newPP);
 			return -1;
 		}
+		refreshDirCaches(renamedStart);
+          	return 0;
 	}
 
 	// Write the new parent's table with the inserted entry
@@ -822,7 +948,7 @@ int fs_rename(const char *oldPath, const char *newPath) {
 	}
 
 	// Clear the old slot
-	oldPP.parent[oldPP.index].name[0] = (char)0xE5;
+	memset(&oldPP.parent[oldPP.index], 0, sizeof(dirEntry_t));
 	oldPP.parent[oldPP.index].flags &= ~DE_IN_USE;
 
 	{
@@ -849,8 +975,12 @@ int fs_rename(const char *oldPath, const char *newPath) {
 		}
 	}
 
+	uint64_t movedFromStart = oldPP.parent[0].startBlock;
+      	uint64_t movedToStart = newPP.parent[0].startBlock;
 	ppRelease(&oldPP);
 	ppRelease(&newPP);
+	refreshDirCaches(movedFromStart);
+      	refreshDirCaches(movedToStart);
 	return 0;
 }
 
