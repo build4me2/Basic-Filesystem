@@ -1,9 +1,10 @@
 /**************************************************************
-* Class::  CSC-415-0# Spring 2024
-* Name::
-* Student IDs::
-* GitHub-Name::
-* Group-Name::
+* Class::  CSC-415-01 Summer 2026
+* Name::  Manisha Chand, Diane Bilse, Raul Trujillo, Justin
+*              Pailano, Nikita Shanker
+* Student IDs::  924844476, 920900965, 925064579, 922226783, 922562612
+* GitHub-Name::  build4me2
+* Group-Name::  Meow Meow
 * Project:: Basic File System
 *
 * File:: b_io.h

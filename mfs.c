@@ -166,12 +166,11 @@ static int saveCwdPath(char *pathname){
 
 /*
 * The single lookup under every path query: resolve, then copy
-* the found entry OUT of the parent buffer. A copy insteadof  a
+* the found entry OUT of the parent buffer. A copy instead of a
 * pointer because the parent may have been loaded just for this
-* walk and must be released before returning, a pointer into it
-* would outlive the buffer it points at, and no caller should
-* carry 112 byte structsmload.
-* Returns 0 without filled, -1 when the path is invalid or the
+* walk and must be released before returning; a pointer into it
+* would outlive the buffer it points at.
+* Returns 0 with out filled, -1 when the path is invalid or the
 * target does not exist.
 */
 static int lookupEntry(const char *path, dirEntry_t *out) {
