@@ -12,8 +12,8 @@ A persistent, FAT-based filesystem implemented in C and backed by a regular volu
 - Resolves absolute and relative paths, including `.` and `..`
 - Supports nested directories and current-working-directory state
 - Provides buffered open, read, write, seek, and close operations
-- Supports file creation, truncation, append mode, deletion, copying, and renaming
-- Tracks file size and creation, modification, and access timestamps
+- Supports file creation, truncation, deletion, copying, renaming, and initial seek-to-end behavior with `O_APPEND`
+- Tracks file size plus creation and modification timestamps (an access-time field exists but is not updated)
 - Includes an interactive shell and a raw-volume hexdump utility
 - Supports x86-64 and AArch64 through supplied low-level LBA objects
 
@@ -21,7 +21,7 @@ A persistent, FAT-based filesystem implemented in C and backed by a regular volu
 
 ### Prerequisites
 
-- Linux or another compatible POSIX environment
+- Linux on x86-64 or AArch64 (the repository includes prebuilt low-level objects for those architectures)
 - GCC
 - GNU Make
 - GNU Readline development files
@@ -42,37 +42,41 @@ make
 
 ### Run
 
-Start the shell with a volume path, volume size in bytes, and logical block size:
+Start the shell with a volume path, requested volume size in bytes, and a **required 512-byte logical block size**:
 
 ```bash
 ./fsshell my-volume.img 10000000 512
 ```
 
-On its first run, the program creates and formats the volume. Later runs with the same path and geometry mount the existing filesystem and preserve its contents.
+On its first run, the program creates and formats the volume. An existing filesystem volume is remounted using geometry stored in its partition header; the supplied size and block-size arguments are ignored by the low-level layer for an existing volume.
 
-The default Make target uses `SampleVolume`, a 10 MB volume, and 512-byte blocks:
+> Use a new, disposable volume path. If an accepted existing file does not contain this filesystem's magic value, initialization can format it. Never point the shell at a valuable file.
+
+The default Make target opens `SampleVolume`, a tracked 10 MB image, with 512-byte blocks:
 
 ```bash
 make run
 ```
 
+Commands that modify the default volume also modify that tracked file. Prefer a separate image with `make run RUNOPTIONS="my-volume.img 10000000 512"` for experimentation.
+
 ## Shell commands
 
 | Command | Description | Example |
 | --- | --- | --- |
-| `ls` | List directory contents; supports `-a` and `-l` | `ls -l /docs` |
+| `ls` | List directory contents; supports `-a` and `-l` | `cd /docs`, then `ls -l` |
 | `cd` | Change the current directory | `cd /docs` |
 | `pwd` | Print the current filesystem path | `pwd` |
 | `md` | Create a directory | `md projects` |
 | `touch` | Create an empty file | `touch notes.txt` |
 | `cat` | Print a file's contents | `cat notes.txt` |
 | `cp` | Copy a file within the custom filesystem | `cp notes.txt backup.txt` |
-| `mv` | Rename or move a file or directory | `mv notes.txt archive/notes.txt` |
+| `mv` | Rename entries; move files and some directory cases | `mv notes.txt archive/notes.txt` |
 | `rm` | Remove a file or empty directory | `rm backup.txt` |
 | `cp2fs` | Copy a host file into the custom filesystem | `cp2fs ./photo.png photo.png` |
 | `cp2l` | Copy a custom-filesystem file to the host | `cp2l photo.png ./restored.png` |
 | `history` | Show shell command history | `history` |
-| `help` | List available commands | `help` |
+| `help` | List commands in the dispatch table (`exit` is handled separately) | `help` |
 | `exit` | Flush filesystem state and close the shell | `exit` |
 
 ### Example session
@@ -141,7 +145,7 @@ int b_seek(b_io_fd fd, off_t offset, int whence);
 int b_close(b_io_fd fd);
 ```
 
-`b_open` supports the standard access modes and the `O_CREAT`, `O_TRUNC`, and `O_APPEND` flags. Up to 20 files can be represented by the in-memory file-control-block table at one time.
+`b_open` supports the standard access modes plus `O_CREAT` and `O_TRUNC`. `O_APPEND` positions the descriptor at EOF when opened but does not force every later write to EOF after a seek. Up to 20 files can be represented by the in-memory file-control-block table at one time.
 
 ### Directories and metadata
 
@@ -177,21 +181,21 @@ cd Hexdump
 make
 ```
 
-Dump the first four 512-byte blocks of a volume:
+Dump the first four raw 512-byte blocks of a volume:
 
 ```bash
 ./hexdump --file ../my-volume.img --start 0 --count 4
 ```
 
-The utility displays hexadecimal bytes alongside printable ASCII, which is useful for examining persistent metadata and directory records.
+The utility displays hexadecimal bytes alongside printable ASCII. Raw block `0` is the low-level partition header; filesystem logical block `0` (the VCB) normally appears at raw block `1`.
 
 ## Development commands
 
 ```bash
 make          # Build fsshell
 make run      # Build and open the default SampleVolume
-make clean    # Remove generated objects and fsshell
-make vrun     # Run the default volume under Valgrind
+make clean    # Remove expected objects and fsshell after a complete build
+make vrun     # Run the default volume under Valgrind (if installed)
 ```
 
 To use a different volume with Make:
@@ -202,10 +206,12 @@ make run RUNOPTIONS="my-volume.img 10000000 512"
 
 ## Design notes
 
-- The implementation is optimized for 512-byte logical blocks.
-- Directory names are limited to 63 characters.
+- The implementation requires 512-byte logical blocks even though the low-level interface accepts a block-size argument.
+- Directory names are limited to 63 bytes. Shell tokenization does not reliably support paths containing spaces.
 - Directories use a fixed 12-block allocation and do not grow dynamically.
 - Empty files allocate their first data block only when content is written.
-- File size and timestamps are written back to the parent directory when a file closes.
+- On writable close, file size, starting block, and modification time are written back to the parent directory. Access time is not updated.
+- `O_APPEND` sets the initial file position to EOF, but a later `b_seek` can move it; writes are not forced back to EOF as strict POSIX append semantics require.
+- Same-parent directory renames work, but cross-parent directory moves are not reliable in every code path. Avoid them when preserving data matters.
 - The filesystem is designed for single-process shell use; global caches and descriptor state are not thread-safe.
 - Metadata updates are persistent but not transactional, so the format does not provide crash recovery or journaling.
