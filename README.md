@@ -1,197 +1,211 @@
-# CSC415 Group Term Assignment - File System
+# Basic Filesystem
 
-This is a GROUP assignment written in C.  Only one person on the team needs to submit the project.
+A persistent, FAT-based filesystem implemented in C and backed by a regular volume file. The project formats and mounts a virtual disk, manages block chains and directories, provides buffered file I/O, and includes an interactive shell for working with files inside the custom filesystem.
 
-**Assignment Purpose and Learning Outcomes:**
-- Large scale project planning
-- Working in groups
-- Understanding the file system
-- Understanding of low level file functionality
-- Multi-Phased Project (multiple due dates)
-- Advanced buffering
-- Freespace allocation and release management
-- Persistence
-- Directory structures
-- Tracking file information 
+> This is an educational user-space filesystem. It operates through the included shell and API rather than mounting into the host operating system.
 
-**Let me remind you of the general expectations for all projects:** 
-- All projects are done in C in the Ubuntu Linux Virtual Machine.
-- Code must be neat, with proper and consistent indentation and well documented. 
-- Keep line to around 80 characters per line, and not line greater than 100 characters.
-- Comments must describe the logic and reason for the code and not repeat the code.  
-- Variables must have meaningful names and be in a consistent format (I do not care if you use camelCase or under_scores in variables but be consistent.
-- You must use `make` to compile the program.
-- You must use `make run` (sometimes with RUNOPTIONS) to execute the program.
-- In addition, each file must have the standard header as defined below.
-- All source files and writeup must be in the main branch of the github.
+## Features
 
-Each .c and .h file must have a standard header as defined below.  Make sure to put in your section number (replace the #), your name, your student IDs, a proper project name, GitHub name, Group name, filename, and description of the project.  Do not alter the number of asterisks and ensure that the header starts on line 1 of the file.
+- Formats new volumes and remounts existing volumes
+- Persists volume metadata, allocation state, directories, and file contents
+- Uses a File Allocation Table (FAT) for free-space and file-chain management
+- Resolves absolute and relative paths, including `.` and `..`
+- Supports nested directories and current-working-directory state
+- Provides buffered open, read, write, seek, and close operations
+- Supports file creation, truncation, append mode, deletion, copying, and renaming
+- Tracks file size and creation, modification, and access timestamps
+- Includes an interactive shell and a raw-volume hexdump utility
+- Supports x86-64 and AArch64 through supplied low-level LBA objects
 
-```
-/**************************************************************
-* Class::  CSC-415-0# Summer 2026
-* Name::
-* Student IDs::
-* GitHub-Name::
-* Group-Name::
-* Project:: Basic File System
-*
-* File:: <name of this file>
-*
-* Description::
-*
-**************************************************************/
+## Quick start
+
+### Prerequisites
+
+- Linux or another compatible POSIX environment
+- GCC
+- GNU Make
+- GNU Readline development files
+
+On Ubuntu or Debian, install the build dependencies with:
+
+```bash
+sudo apt install build-essential libreadline-dev
 ```
 
+### Build
 
-
-Your team have been designing components of a file system.  You have defined the goals and designed the directory entry structure, the volume structure and the free space.  Now it is time to implement your file system.
-
-While each of you can have your own github, only one is what you use for the project to be turned in.  Make sure to list that one on the writeups.
-
-The project is in three phases.  The first phase is the "formatting" the volume.  This is further described in the steps for phase one and the phase one assignment.
-
-The second phase is the implementation of the directory based functions.  See Phase two assignment.
-
-The final phase is the implementation of the file operations.
-
-To help I have written the low level LBA based read and write.  The routines are in fsLow.o, the necessary header for you to include file is fsLow.h.  You do NOT need to understand the code in fsLow, but you do need to understand the header file and the functions.  There are 2 key functions:
-
-
-
-`uint64_t LBAwrite (void * buffer, uint64_t lbaCount, uint64_t lbaPosition);`
-
-`uint64_t LBAread (void * buffer, uint64_t lbaCount, uint64_t lbaPosition);`
-
-LBAread and LBAwrite take a buffer, a count of LBA blocks and the starting LBA block number (0 based).  The buffer must be large enough for the number of blocks * the block size.
-
-On return, these function returns the number of **blocks** read or written.
-
-
-
-In addition, I have written a hexdump utility that will allow you to analyze your volume file in the Hexdump subdirectory.
-
-**Your assignment is to write a file system!** 
-
-You will need to format your volume, create and maintain a free space management system, initialize a root directory and maintain directory information, create, read, write, and delete files, and display info.  See below for specifics.
-
-I have provided an initial “main” (fsShell.c) that will be the driver to test you file system.  Your group can modifiy this driver as needed.   The driver will be interactive (with all built in commands) to list directories, create directories, add and remove files, copy files, move files, and two “special commands” one to copy from the normal filesystem to your filesystem and the other from your filesystem to the normal filesystem.
-
-You should modify this driver as needed for your filesystem, adding the display/setting of any additional meta data, and other functions you want to add.
-
-The shell also calls two function in the file fsInit.c `initFileSystem` and `exitFileSystem` which are routines for you to fill in with whatever initialization and exit code you need for your file system.  
-
-Some specifics - you need to provide the following interfaces:
-
-```
-b_io_fd b_open (char * filename, int flags);
-int b_read (b_io_fd fd, char * buffer, int count);
-int b_write (b_io_fd fd, char * buffer, int count);
-int b_seek (b_io_fd fd, off_t offset, int whence);
-int b_close (b_io_fd fd);
-
+```bash
+git clone https://github.com/build4me2/Basic-Filesystem.git
+cd Basic-Filesystem
+make
 ```
 
-Note that the function are similar to the b_read you have done, there is a signifigant difference since you now write the function to find the file information.  
-You have to have methods of locating files, and knowing which logical block addresses are associated with the file.
+### Run
 
-The Open command must support the following flags:
-```
-O_CREAT   - Creates a new file is it does not exist (ignored if the file does exist)
-O_TRUNC   - Set the file length to 0 (truncates all data)
-O_APPEND  - Sets the file position to the end of the file (Same as doing a seek 0 from SEEK_END)
-O_RDONLY  - File can only do read/seek operations
-O_WRONLY  - File can only do write/seek operations
-O_RDWR    - File can be read or written to
+Start the shell with a volume path, volume size in bytes, and logical block size:
+
+```bash
+./fsshell my-volume.img 10000000 512
 ```
 
-Directory Functions - see [https://www.thegeekstuff.com/2012/06/c-directory/](https://www.thegeekstuff.com/2012/06/c-directory/) for reference.
+On its first run, the program creates and formats the volume. Later runs with the same path and geometry mount the existing filesystem and preserve its contents.
 
-```
-int fs_mkdir(const char *pathname, mode_t mode);
-int fs_rmdir(const char *pathname);
-fdDir * fs_opendir(const char *pathname);
-struct fs_diriteminfo *fs_readdir(fdDir *dirp);
-int fs_closedir(fdDir *dirp);
+The default Make target uses `SampleVolume`, a 10 MB volume, and 512-byte blocks:
 
-char * fs_getcwd(char *pathbuffer, size_t size);
-int fs_setcwd(char * pathname);   //linux chdir
-int fs_isFile(char * filename);	//return 1 if file, 0 otherwise
-int fs_isDir(char * pathname);		//return 1 if directory, 0 otherwise
-int fs_delete(char* filename);	//removes a file
-
-// This is NOT the directory entry, it is JUST for readdir.
-struct fs_diriteminfo
-    {
-    unsigned short d_reclen;    /* length of this record */
-    unsigned char fileType;    
-    char d_name[256]; 			/* filename max filename is 255 characters */
-    };
-```
-Finally file stats - not all the fields in the structure are needed for this assingment
-
-```
-int fs_stat(const char *filename, struct fs_stat *buf);
-
-struct fs_stat
-    {
-    off_t     st_size;    		/* total size, in bytes */
-    blksize_t st_blksize; 		/* blocksize for file system I/O */
-    blkcnt_t  st_blocks;  		/* number of 512B blocks allocated */
-    time_t    st_accesstime;   	/* time of last access */
-    time_t    st_modtime;   	/* time of last modification */
-    time_t    st_createtime;   	/* time of last status change */
-	
-    * add additional attributes here for your file system */
-    };
-
+```bash
+make run
 ```
 
-These interfaces will also be provided to you in mfs.h.
+## Shell commands
 
-**Note:** You will need to modify mfs.h for the fdDIR strucutre to be what your file system need to maintain and track interation through the directory structure.
+| Command | Description | Example |
+| --- | --- | --- |
+| `ls` | List directory contents; supports `-a` and `-l` | `ls -l /docs` |
+| `cd` | Change the current directory | `cd /docs` |
+| `pwd` | Print the current filesystem path | `pwd` |
+| `md` | Create a directory | `md projects` |
+| `touch` | Create an empty file | `touch notes.txt` |
+| `cat` | Print a file's contents | `cat notes.txt` |
+| `cp` | Copy a file within the custom filesystem | `cp notes.txt backup.txt` |
+| `mv` | Rename or move a file or directory | `mv notes.txt archive/notes.txt` |
+| `rm` | Remove a file or empty directory | `rm backup.txt` |
+| `cp2fs` | Copy a host file into the custom filesystem | `cp2fs ./photo.png photo.png` |
+| `cp2l` | Copy a custom-filesystem file to the host | `cp2l photo.png ./restored.png` |
+| `history` | Show shell command history | `history` |
+| `help` | List available commands | `help` |
+| `exit` | Flush filesystem state and close the shell | `exit` |
 
-A shell program designed to demonstrate your file system called fsshell.c is proviced.  It has a number of built in functions that will work if you implement the above interfaces, these are:
+### Example session
+
+```text
+Prompt > md docs
+Prompt > cd docs
+Prompt > cp2fs /tmp/hello.txt hello.txt
+Prompt > ls -l
+-           32   hello.txt
+Prompt > cat hello.txt
+Hello from the host filesystem.
+Prompt > cd /
+Prompt > exit
+System exiting
 ```
-ls - Lists the file in a directory
-cp - Copies a file - source [dest]
-mv - Moves a file - source dest
-md - Make a new directory
-rm - Removes a file or directory
-touch - creates a file
-cat - (limited functionality) displays the contents of a file
-cp2l - Copies a file from the test file system to the linux file system
-cp2fs - Copies a file from the Linux file system to the test file system
-cd - Changes directory
-pwd - Prints the working directory
-history - Prints out the history
-help - Prints out help
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[fsshell commands] --> B[Directory and file APIs]
+    B --> C[Path resolver]
+    B --> D[Buffered I/O]
+    C --> E[Directory entries]
+    D --> F[FAT block chains]
+    E --> F
+    F --> G[LBA read and write layer]
+    G --> H[Persistent volume file]
+    I[Volume Control Block] --> F
+    I --> E
 ```
 
+### Volume lifecycle
 
-This is deliberately vague, as it is dependent on your filesystem design.  And this all you may get initially for a real-world assignment, so if you have questions, please ask.
+1. The low-level partition layer opens or creates the host volume file.
+2. Logical block `0` is checked for the filesystem signature and Volume Control Block (VCB).
+3. A new volume initializes the VCB, FAT free chain, and root directory.
+4. An existing volume loads its FAT, root directory, and working-directory state.
+5. On exit, allocation metadata is flushed and in-memory state is released.
 
-We will discuss some of this in class.
+### On-disk organization
 
-For our purposes use 10,000,000 or less (minimum 500,000) bytes for the volume size and 512 bytes per sector.  These are the values to pass into startPartitionSystem.
+```text
+Logical block 0       Volume Control Block
+Following blocks      File Allocation Table
+Allocated FAT chain   Root directory
+Remaining chains      Subdirectories and file data
+```
 
-What needs to be submitted (via GitHub):
+The VCB records the volume geometry, FAT location, root-directory location, free-chain head, and free-block count. Each FAT entry points to the next block in a chain or to an end-of-chain sentinel. The same table represents allocated file chains and the chain of currently free blocks.
 
-* 	All source files (.c and .h)
-* 	Modified Driver program (must be a program that just utilizes the header file for your file system).
-* 	The Driver program must be named:  `fsshell.c` (as provided)
-* 	A make file (named “Makefile”) to build your entire program
- 
-* A PDF writeup on project that should include (this is also submitted in **Canvas**):
-	* **Use the Following Template:** https://docs.google.com/document/d/1M8qK5Bwly76D01zjrEfPOnBesPDInQn-Gz8-1XgDW-Q/edit?usp=sharing
-	* The github link for your group submission.
-	* The plan/approach for each phase and changes made
-	* A description of your file system
-	* **A table of exactly which shell commands work and don't work or limitations**
-	* Issues you had
-	* Details of how each of your functions work
- 	* **A detailed table of who worked on what, down to the individual function level**
-	* Screen shots showing each of the commands listed above
-* 	Your volume file (limit 10MB)
-*  There will also be an INDIVIDUAL report (form) to complete.
+Directories contain fixed-size entries with a name, byte size, starting block, timestamps, and file-type flags. Files and directories can occupy noncontiguous blocks because reads and writes follow their FAT chains.
 
+## Filesystem API
+
+### Buffered file I/O
+
+Declared in [`b_io.h`](b_io.h):
+
+```c
+b_io_fd b_open(char *filename, int flags);
+int b_read(b_io_fd fd, char *buffer, int count);
+int b_write(b_io_fd fd, char *buffer, int count);
+int b_seek(b_io_fd fd, off_t offset, int whence);
+int b_close(b_io_fd fd);
+```
+
+`b_open` supports the standard access modes and the `O_CREAT`, `O_TRUNC`, and `O_APPEND` flags. Up to 20 files can be represented by the in-memory file-control-block table at one time.
+
+### Directories and metadata
+
+Declared in [`mfs.h`](mfs.h):
+
+- `fs_mkdir`, `fs_rmdir`, and `fs_rename`
+- `fs_opendir`, `fs_readdir`, and `fs_closedir`
+- `fs_getcwd` and `fs_setcwd`
+- `fs_isFile` and `fs_isDir`
+- `fs_delete` and `fs_stat`
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| `fsInit.c` | Format, mount, and shutdown lifecycle |
+| `fsVCB.[ch]` | Persistent Volume Control Block |
+| `fsFreeSpace.[ch]` | FAT and free-block-chain management |
+| `fsDirectory.[ch]` | Directory creation, loading, and persistence |
+| `fsPath.[ch]` | Absolute and relative path resolution |
+| `mfs.[ch]` | Directory, metadata, deletion, and rename API |
+| `b_io.[ch]` | Buffered file operations and descriptor state |
+| `fsshell.c` | Interactive filesystem shell |
+| `fsLow.h`, `fsLow*.o` | Supplied logical-block access layer |
+| `Hexdump/` | Standalone raw-volume inspection tool |
+
+## Inspecting a volume
+
+Build the included diagnostic utility:
+
+```bash
+cd Hexdump
+make
+```
+
+Dump the first four 512-byte blocks of a volume:
+
+```bash
+./hexdump --file ../my-volume.img --start 0 --count 4
+```
+
+The utility displays hexadecimal bytes alongside printable ASCII, which is useful for examining persistent metadata and directory records.
+
+## Development commands
+
+```bash
+make          # Build fsshell
+make run      # Build and open the default SampleVolume
+make clean    # Remove generated objects and fsshell
+make vrun     # Run the default volume under Valgrind
+```
+
+To use a different volume with Make:
+
+```bash
+make run RUNOPTIONS="my-volume.img 10000000 512"
+```
+
+## Design notes
+
+- The implementation is optimized for 512-byte logical blocks.
+- Directory names are limited to 63 characters.
+- Directories use a fixed 12-block allocation and do not grow dynamically.
+- Empty files allocate their first data block only when content is written.
+- File size and timestamps are written back to the parent directory when a file closes.
+- The filesystem is designed for single-process shell use; global caches and descriptor state are not thread-safe.
+- Metadata updates are persistent but not transactional, so the format does not provide crash recovery or journaling.
